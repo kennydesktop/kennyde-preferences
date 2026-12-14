@@ -8,7 +8,7 @@ Writes each setting where it actually takes effect:
   * Openbox window theme, fonts, desktops, keyboard shortcuts -> ~/.config/openbox/rc.xml
     (backed up to rc.xml.bak before each save), then `openbox --reconfigure`
 
-Deps: python-gobject, gtk3; optional: xfconf (xfconf-query), openbox.
+Deps: python-gobject, python-cairo, gtk3; optional: xfconf (xfconf-query), openbox.
 License: GPL-3.0-or-later
 """
 
@@ -21,8 +21,10 @@ import xml.etree.ElementTree as ET
 
 import gi
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Gtk, Pango, GLib  # noqa: E402
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gtk, Gdk, Pango, PangoCairo, GLib  # noqa: E402
 
 APP_NAME = "Desktop Preferences"
 HOME = os.path.expanduser("~")
@@ -386,6 +388,146 @@ def set_menu_icon_size(icon_sizes, n):
 
 
 # --------------------------------------------------------------------------
+# previews
+# --------------------------------------------------------------------------
+
+PREVIEW_ICONS = ["folder", "user-home", "text-x-generic", "image-x-generic", "audio-x-generic",
+                 "utilities-terminal", "applications-internet", "preferences-system",
+                 "network-wireless", "user-trash"]
+
+
+def theme_dir(name, sub):
+    for base in THEME_DIRS:
+        path = os.path.join(base, name, sub)
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def parse_themerc(name):
+    """Openbox themerc -> {key: value} (only what the window preview needs)."""
+    path = theme_dir(name, os.path.join("openbox-3", "themerc")) if name else None
+    out = {}
+    if not path:
+        return out
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for ln in fh:
+            ln = ln.split("!", 1)[0].strip()
+            k, sep, v = ln.partition(":")
+            if sep and k and not k.startswith("#"):
+                out[k.strip().lower()] = v.strip()
+    return out
+
+
+def rgba(spec, fallback):
+    c = Gdk.RGBA()
+    if not (spec and c.parse(spec)):
+        c.parse(fallback)
+    return c
+
+
+class WindowPreview(Gtk.DrawingArea):
+    """Draws an inactive and an active Openbox window plus a menu, in the
+    selected theme's colours and the chosen fonts."""
+
+    def __init__(self):
+        super().__init__()
+        self.set_size_request(-1, 210)
+        self.rc = {}
+        self.fonts = {}
+        self.connect("draw", self.on_draw)
+
+    def update(self, theme_name, fonts):
+        self.rc = parse_themerc(theme_name)
+        self.fonts = fonts
+        self.queue_draw()
+
+    def c(self, keys, fallback):
+        for k in keys:
+            if k in self.rc:
+                return rgba(self.rc[k], fallback)
+        return rgba(None, fallback)
+
+    @staticmethod
+    def fill(cr, col):
+        cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
+
+    def text(self, cr, s, font, col, x, y, h, max_w):
+        layout = PangoCairo.create_layout(cr)
+        layout.set_font_description(Pango.FontDescription.from_string(font))
+        layout.set_text(s, -1)
+        layout.set_width(int(max_w * Pango.SCALE))
+        layout.set_ellipsize(Pango.EllipsizeMode.END)
+        _, lh = layout.get_pixel_size()
+        self.fill(cr, col)
+        cr.move_to(x, y + (h - lh) / 2)
+        PangoCairo.show_layout(cr, layout)
+
+    def window(self, cr, x, y, w, h, state, title):
+        rc_bg = [f"window.{state}.title.bg.color"]
+        bg = self.c(rc_bg, "#3a7bd5" if state == "active" else "#5a5f6b")
+        bg2 = self.c([f"window.{state}.title.bg.colorto"], None) if f"window.{state}.title.bg.colorto" in self.rc else bg
+        fg = self.c([f"window.{state}.label.text.color"], "#ffffff" if state == "active" else "#d0d4dc")
+        border = self.c([f"window.{state}.border.color", "border.color", "window.active.border.color"], "#222222")
+        btn = self.c([f"window.{state}.button.unpressed.image.color"], fg.to_string())
+        client = self.c(["window.client.color"], "#f2f2f2")
+        font = self.fonts.get("ActiveWindow" if state == "active" else "InactiveWindow", "Sans Bold 10")
+        th = max(22, int(Pango.FontDescription.from_string(font).get_size() / Pango.SCALE * 2.1))
+        bw = int(self.rc.get("border.width", "1") or 1)
+        # border
+        self.fill(cr, border); cr.rectangle(x - bw, y - bw, w + 2 * bw, h + 2 * bw); cr.fill()
+        # title bar (flat or vertical gradient)
+        import cairo
+        grad = cairo.LinearGradient(0, y, 0, y + th)
+        grad.add_color_stop_rgba(0, bg.red, bg.green, bg.blue, 1)
+        grad.add_color_stop_rgba(1, bg2.red, bg2.green, bg2.blue, 1)
+        cr.set_source(grad); cr.rectangle(x, y, w, th); cr.fill()
+        # buttons
+        for i in range(3):
+            cx = x + w - 14 - i * 20
+            self.fill(cr, btn); cr.arc(cx, y + th / 2, 5, 0, 6.2832); cr.fill()
+        self.text(cr, title, font, fg, x + 10, y, th, w - 90)
+        # client area with a few lines of "content"
+        self.fill(cr, client); cr.rectangle(x, y + th, w, h - th); cr.fill()
+        cr.set_source_rgba(0, 0, 0, 0.12)
+        for i in range(4):
+            cr.rectangle(x + 14, y + th + 16 + i * 16, (w - 28) * (0.9 - i * 0.15), 7); cr.fill()
+
+    def menu(self, cr, x, y, w):
+        tbg = self.c(["menu.title.bg.color"], "#3a7bd5")
+        tfg = self.c(["menu.title.text.color"], "#ffffff")
+        ibg = self.c(["menu.items.bg.color"], "#2b2f38")
+        ifg = self.c(["menu.items.text.color"], "#e6e6e6")
+        abg = self.c(["menu.items.active.bg.color"], "#3a7bd5")
+        afg = self.c(["menu.items.active.text.color"], "#ffffff")
+        border = self.c(["menu.border.color", "border.color"], "#111111")
+        hfont = self.fonts.get("MenuHeader", "Sans Bold 10")
+        ifont = self.fonts.get("MenuItem", "Sans 10")
+        ih = max(20, int(Pango.FontDescription.from_string(ifont).get_size() / Pango.SCALE * 2.0))
+        hh = max(20, int(Pango.FontDescription.from_string(hfont).get_size() / Pango.SCALE * 2.0))
+        items = ["Terminal", "File Manager", "Web Browser", "Log Out"]
+        h = hh + ih * len(items)
+        self.fill(cr, border); cr.rectangle(x - 1, y - 1, w + 2, h + 2); cr.fill()
+        self.fill(cr, tbg); cr.rectangle(x, y, w, hh); cr.fill()
+        self.text(cr, "Openbox", hfont, tfg, x + 8, y, hh, w - 16)
+        for i, it in enumerate(items):
+            iy = y + hh + i * ih
+            active = i == 1
+            self.fill(cr, abg if active else ibg); cr.rectangle(x, iy, w, ih); cr.fill()
+            self.text(cr, it, ifont, afg if active else ifg, x + 10, iy, ih, w - 20)
+
+    def on_draw(self, widget, cr):
+        W, H = widget.get_allocated_width(), widget.get_allocated_height()
+        cr.set_source_rgb(0.09, 0.11, 0.15); cr.rectangle(0, 0, W, H); cr.fill()
+        mw = 150
+        ww = max(200, min(330, W - mw - 70))
+        self.window(cr, 24, 22, ww, 130, "inactive", "Inactive window")
+        self.window(cr, 64, 62, ww, 130, "active", "Active window")
+        self.menu(cr, W - mw - 20, 30, mw)
+        return False
+
+
+# --------------------------------------------------------------------------
 # UI
 # --------------------------------------------------------------------------
 
@@ -437,7 +579,7 @@ class Page(Gtk.Box):
 class App(Gtk.Window):
     def __init__(self):
         super().__init__(title=APP_NAME)
-        self.set_default_size(820, 600)
+        self.set_default_size(820, 740)
         self.set_icon_name("preferences-desktop-theme")
         self.xs = XSettings()
         self.gm = GMenuConf()
@@ -513,7 +655,86 @@ class App(Gtk.Window):
         p.add("Cursor size", self.w_csize, "Some applications pick up a new cursor only after you log in again.")
         if not self.xs.xfconf:
             p.add("", Gtk.Label(label="xfconf not found: settings go to settings.ini only.", xalign=0))
+
+        # preview: this window takes on the theme; sample widgets, icons, cursor
+        p.section("Preview")
+        frame = Gtk.Frame()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=12)
+        row1 = Gtk.Box(spacing=10)
+        row1.pack_start(Gtk.Button(label="Button"), False, False, 0)
+        tb = Gtk.ToggleButton(label="Toggled", active=True)
+        row1.pack_start(tb, False, False, 0)
+        row1.pack_start(Gtk.CheckButton(label="Check", active=True), False, False, 0)
+        r1 = Gtk.RadioButton(label="Radio")
+        row1.pack_start(r1, False, False, 0)
+        row1.pack_start(Gtk.RadioButton(label="Other", group=r1), False, False, 0)
+        row1.pack_start(Gtk.Switch(active=True, valign=Gtk.Align.CENTER), False, False, 0)
+        row2 = Gtk.Box(spacing=10)
+        e = Gtk.Entry(text="Text entry")
+        row2.pack_start(e, True, True, 0)
+        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        sc.set_value(60); sc.set_draw_value(False)
+        row2.pack_start(sc, True, True, 0)
+        pb = Gtk.ProgressBar(fraction=0.45, valign=Gtk.Align.CENTER)
+        row2.pack_start(pb, True, True, 0)
+        self.icon_row = Gtk.Box(spacing=12)
+        cursor_area = Gtk.EventBox()
+        cl = Gtk.Label(label="Point here to try the cursor", margin=10)
+        cl.get_style_context().add_class("dim-label")
+        cursor_area.add(cl)
+        box.pack_start(row1, False, False, 0)
+        box.pack_start(row2, False, False, 0)
+        box.pack_start(self.icon_row, False, False, 0)
+        box.pack_start(cursor_area, False, False, 0)
+        frame.add(box)
+        p.pack_start(frame, False, False, 0)
+
+        self.w_gtk.connect("changed", self.preview_gtk)
+        self.w_icons.connect("changed", self.preview_icons)
+        self.w_cursor.connect("changed", self.preview_cursor)
+        self.w_csize.connect("value-changed", self.preview_cursor)
+        self.preview_icons()
         return p
+
+    # ---- live previews --------------------------------------------------
+    def preview_fonts(self, *_):
+        self.sample_ui.override_font(Pango.FontDescription.from_string(self.w_font.get_font()))
+        self.sample_mono.override_font(Pango.FontDescription.from_string(self.w_mono.get_font()))
+
+    def preview_windows(self, *_):
+        if self.w_obtheme is None:
+            return
+        fonts = {place: fb.get_font() for place, fb in self.w_obfonts.items()}
+        self.win_preview.update(self.w_obtheme.get_active_text(), fonts)
+
+    def preview_gtk(self, *_):
+        name = self.w_gtk.get_active_text()
+        if name:
+            Gtk.Settings.get_default().set_property("gtk-theme-name", name)
+
+    def preview_icons(self, *_):
+        for ch in self.icon_row.get_children():
+            self.icon_row.remove(ch)
+        theme = Gtk.IconTheme()
+        name = self.w_icons.get_active_text()
+        if name:
+            theme.set_custom_theme(name)
+        for icon in PREVIEW_ICONS:
+            try:
+                pix = theme.load_icon(icon, 40, Gtk.IconLookupFlags.FORCE_SIZE)
+                img = Gtk.Image.new_from_pixbuf(pix)
+            except GLib.Error:
+                img = Gtk.Image.new_from_icon_name("image-missing", Gtk.IconSize.DIALOG)
+            img.set_tooltip_text(icon)
+            self.icon_row.pack_start(img, False, False, 0)
+        self.icon_row.show_all()
+
+    def preview_cursor(self, *_):
+        st = Gtk.Settings.get_default()
+        name = self.w_cursor.get_active_text()
+        if name:
+            st.set_property("gtk-cursor-theme-name", name)
+        st.set_property("gtk-cursor-theme-size", int(self.w_csize.get_value()))
 
     def page_fonts(self):
         p = Page("Fonts", "Fonts and text smoothing for applications and the Applications Menu.")
@@ -521,6 +742,15 @@ class App(Gtk.Window):
         self.w_mono = Gtk.FontButton(font=self.xs.get("/Gtk/MonospaceFontName", "Monospace 10"))
         p.add("Interface font", self.w_font)
         p.add("Monospace font", self.w_mono)
+        self.sample_ui = Gtk.Label(label="The quick brown fox jumps over the lazy dog. 0123456789", xalign=0, wrap=True)
+        self.sample_mono = Gtk.Label(label="$ sudo pacman -Syu   # mono: 0O 1lI {}[]", xalign=0)
+        for lab in (self.sample_ui, self.sample_mono):
+            lab.set_selectable(True)
+        p.add("Sample", self.sample_ui)
+        p.add("", self.sample_mono)
+        self.w_font.connect("font-set", self.preview_fonts)
+        self.w_mono.connect("font-set", self.preview_fonts)
+        self.preview_fonts()
 
         p.section("Text smoothing")
         self.w_aa = Gtk.Switch(active=self.xs.get("/Xft/Antialias", "1") != "0", halign=Gtk.Align.START)
@@ -552,12 +782,20 @@ class App(Gtk.Window):
             return p
         self.w_obtheme = combo(openbox_themes(), self.ob.theme())
         p.add("Window theme", self.w_obtheme)
+        self.win_preview = WindowPreview()
+        frame = Gtk.Frame()
+        frame.add(self.win_preview)
+        p.pack_start(frame, False, False, 0)
+        p.reorder_child(frame, 2)
         p.section("Fonts")
         self.w_obfonts = {}
         for place, label in OB_FONT_PLACES:
             fb = Gtk.FontButton(font=ob_to_pango(self.ob.font(place) or self.ob.font("ActiveWindow")))
+            fb.connect("font-set", self.preview_windows)
             self.w_obfonts[place] = fb
             p.add(label, fb)
+        self.w_obtheme.connect("changed", self.preview_windows)
+        GLib.idle_add(lambda: self.preview_windows() or False)
         p.section("Desktops")
         self.w_desktops = Gtk.SpinButton.new_with_range(1, 12, 1)
         self.w_desktops.set_value(self.ob.desktops())

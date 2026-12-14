@@ -10,6 +10,12 @@ ObConf that writes each setting where it actually takes effect.
 | Windows | Openbox window theme, title-bar / menu / on-screen-display fonts, number of desktops | `~/.config/openbox/rc.xml`, then `openbox --reconfigure` |
 | Keyboard Shortcuts | Openbox shortcuts that run a program (add, edit, remove) | `~/.config/openbox/rc.xml` |
 
+Each page has a live preview: picking an application theme restyles the app itself (with
+sample widgets, a row of icons from the chosen icon theme and an area to try the cursor),
+the Fonts page shows sample text, and the Windows page draws an active and an inactive
+window and a menu in the selected Openbox theme's colours and fonts. Nothing is saved until
+you press Apply.
+
 Only settings you change are written. `rc.xml` is backed up to `rc.xml.bak` before each
 save, and its comments and other shortcuts (window and desktop actions) are kept.
 
@@ -18,7 +24,7 @@ only write `settings.ini` (like LXAppearance) seem to do nothing.
 
 ## Install
 
-Dependencies: `python-gobject`, `gtk3`; optional `xfconf` (for `xfsettingsd`), `openbox`.
+Dependencies: `python-gobject`, `python-cairo`, `gtk3`; optional `xfconf` (for `xfsettingsd`), `openbox`.
 
 ```sh
 sudo ln -sf "$PWD/desktop-preferences" /usr/local/bin/desktop-preferences
