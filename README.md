@@ -1,0 +1,30 @@
+# Desktop Preferences
+
+One place for the look of an Openbox desktop: a replacement for LXAppearance and
+ObConf that writes each setting where it actually takes effect.
+
+| Page | Settings | Written to |
+|---|---|---|
+| Appearance | Application (GTK) theme, icon theme, cursor theme and size | xfconf `xsettings` channel (used by `xfsettingsd`), `~/.config/gtk-3.0/settings.ini`, `~/.gtkrc-2.0`, `~/.icons/default/index.theme` |
+| Fonts | Interface and monospace fonts, text smoothing, menu icon size; Applications Menu (Cairo-Dock GMenu) font | the same, plus Cairo-Dock's `GMenu.conf` (the dock restarts to apply it) |
+| Windows | Openbox window theme, title-bar / menu / on-screen-display fonts, number of desktops | `~/.config/openbox/rc.xml`, then `openbox --reconfigure` |
+| Keyboard Shortcuts | Openbox shortcuts that run a program (add, edit, remove) | `~/.config/openbox/rc.xml` |
+
+Only settings you change are written. `rc.xml` is backed up to `rc.xml.bak` before each
+save, and its comments and other shortcuts (window and desktop actions) are kept.
+
+Why: when `xfsettingsd` is running, it overrides `settings.ini` from xfconf, so tools that
+only write `settings.ini` (like LXAppearance) seem to do nothing.
+
+## Install
+
+Dependencies: `python-gobject`, `gtk3`; optional `xfconf` (for `xfsettingsd`), `openbox`.
+
+```sh
+sudo ln -sf "$PWD/desktop-preferences" /usr/local/bin/desktop-preferences
+install -Dm644 desktop-preferences.desktop ~/.local/share/applications/desktop-preferences.desktop
+```
+
+## License
+
+GPL-3.0-or-later

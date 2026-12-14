@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Preferences
+Comment=Themes, icons, cursor, fonts, Openbox windows and keyboard shortcuts in one place
+Exec=desktop-preferences
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=theme;icons;cursor;fonts;openbox;shortcuts;appearance;
