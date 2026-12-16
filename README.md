@@ -9,6 +9,7 @@ ObConf that writes each setting where it actually takes effect.
 | Fonts | Interface and monospace fonts, text smoothing, menu icon size; Applications Menu (Cairo-Dock GMenu) font | the same, plus Cairo-Dock's `GMenu.conf` (the dock restarts to apply it) |
 | Windows | Openbox window theme, title-bar / menu / on-screen-display fonts, number of desktops | `~/.config/openbox/rc.xml`, then `openbox --reconfigure` |
 | Keyboard Shortcuts | Openbox shortcuts that run a program (add, edit, remove) | `~/.config/openbox/rc.xml` |
+| Compositor | picom: shadows (softness, darkness, offset), transparency (active, inactive, title bars), rounded corners, fading, background blur, backend, VSync | `~/.config/picom/picom.conf` (only the changed lines; comments, rules and blocks are kept; backed up to `picom.conf.bak`), then picom reloads (or starts if it isn't running and Compiz isn't) |
 
 Each page has a live preview: picking an application theme restyles the app itself (with
 sample widgets, a row of icons from the chosen icon theme and an area to try the cursor),
@@ -24,7 +25,7 @@ only write `settings.ini` (like LXAppearance) seem to do nothing.
 
 ## Install
 
-Dependencies: `python-gobject`, `python-cairo`, `gtk3`; optional `xfconf` (for `xfsettingsd`), `openbox`.
+Dependencies: `python-gobject`, `python-cairo`, `gtk3`, `procps-ng` (pgrep/pkill); optional: `xfconf` (so theme settings stick under `xfsettingsd`), `openbox`, `picom`, `cairo-dock` (Applications Menu settings).
 
 ```sh
 sudo ln -sf "$PWD/desktop-preferences" /usr/local/bin/desktop-preferences
