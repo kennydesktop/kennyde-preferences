@@ -35,3 +35,7 @@ install -Dm644 desktop-preferences.desktop ~/.local/share/applications/desktop-p
 ## License
 
 GPL-3.0-or-later
+
+### Theme glow (Compositor page)
+
+"Glow in the theme's colour" adds a clearly marked `rules` block to `picom.conf` (picom 13 or newer): the focused window and menus glow in the Openbox theme's colour, inactive windows get a faint glow, and docks/desktop stay unshadowed. The colour comes from `kennyde.glow.color` in the theme's `openbox-3/themerc`, else `window.active.border.color`. Because picom ignores `shadow-exclude` and `active-/inactive-opacity` once rules exist, those are carried into the block. Turning the switch off removes the block. If `picom.conf` already has its own `rules`, the switch is disabled.

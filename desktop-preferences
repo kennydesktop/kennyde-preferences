@@ -10,6 +10,8 @@ Writes each setting where it actually takes effect (only what you change):
   * Openbox window theme, fonts, desktops, keyboard shortcuts -> ~/.config/openbox/rc.xml
     (backed up to rc.xml.bak before each save), then `openbox --reconfigure`
   * Compositor (picom) shadows, transparency, corners, fading, blur -> ~/.config/picom/picom.conf
+    Optional theme glow: a managed `rules` block giving the focused window and menus a
+    glow in the Openbox theme's colour (kennyde.glow.color or window.active.border.color)
     (backed up to picom.conf.bak), then picom reloads (SIGUSR1) or starts
 
 Deps: python-gobject, python-cairo, gtk3, procps-ng; optional: xfconf (xfconf-query), openbox, picom, cairo-dock.
@@ -347,6 +349,37 @@ class OpenboxRC:
             fh.write(self.prolog + body + "\n")
 
 
+def openbox_theme_accent(name):
+    """The colour a theme glows in: an explicit `kennyde.glow.color` hint, else the
+    active window border, else the active title colour. None if not found."""
+    if not name:
+        return None
+    for d in THEME_DIRS:
+        rc = os.path.join(d, name, "openbox-3", "themerc")
+        if not os.path.isfile(rc):
+            continue
+        vals = {}
+        with open(rc, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                k, sep, v = ln.split("!", 1)[0].partition(":")
+                if sep:
+                    vals[k.strip().lower()] = v.strip()
+        for key in ("kennyde.glow.color", "window.active.border.color", "border.color",
+                    "window.active.title.bg.color"):
+            v = vals.get(key, "")
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", v):
+                return v.lower()
+        return None
+    return None
+
+
+def _scale_hex(c, f):
+    """Colour c with its brightness scaled by f (picom glows are drawn at full
+    shadow opacity, so strength is set through brightness)."""
+    r, g, b = (int(c[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(max(0, min(255, round(x * f))) for x in (r, g, b))
+
+
 def reconfigure_openbox():
     if shutil.which("openbox"):
         subprocess.run(["openbox", "--reconfigure"], capture_output=True)
@@ -530,6 +563,72 @@ class PicomConf:
             while i < len(self.lines) and self.lines[i].strip() and "=" in self.lines[i]:
                 i += 1
             self.lines.insert(i, text)
+
+    # ---- theme glow: a managed `rules` block ------------------------------
+    GLOW_BEGIN = "# >>> Desktop Preferences: theme glow (managed - change it in Desktop Preferences)"
+    GLOW_END = "# <<< Desktop Preferences: theme glow"
+
+    def _glow_span(self):
+        try:
+            a = self.lines.index(self.GLOW_BEGIN)
+            b = self.lines.index(self.GLOW_END, a)
+            return a, b
+        except ValueError:
+            return None
+
+    def glow(self):
+        """(on, strength) as last written by us."""
+        span = self._glow_span()
+        if not span:
+            return False, 0.4
+        m = re.search(r"strength=([0-9.]+)", " ".join(self.lines[span[0]:span[1]]))
+        return True, float(m.group(1)) if m else 0.4
+
+    def has_foreign_rules(self):
+        span = self._glow_span()
+        for i, k, _ in self._top_level():
+            if k == "rules" and not (span and span[0] < i < span[1]):
+                return True
+        return False
+
+    def shadow_excludes(self):
+        """The conditions in an existing shadow-exclude list, so rules keep them."""
+        txt, on = [], False
+        for ln in self.lines:
+            code = ln.split("#", 1)[0]
+            if re.match(r"\s*shadow-exclude\s*=", code):
+                on = True
+            if on:
+                txt.append(code)
+                if "]" in code:
+                    break
+        return re.findall(r'"([^"]*)"', " ".join(txt))
+
+    def set_glow(self, on, color=None, strength=0.6, active=1.0, inactive=1.0):
+        span = self._glow_span()
+        if span:
+            del self.lines[span[0]:span[1] + 1]
+        if not on or not color:
+            return
+        excl = self.shadow_excludes() or ["window_type = 'dock'", "window_type = 'desktop'"]
+        lit, dim = _scale_hex(color, strength), _scale_hex(color, strength * 0.35)
+        q = lambda c: c.replace('"', "'")
+        block = [
+            self.GLOW_BEGIN,
+            f"# color={color} strength={strength:.2f}",
+            "# While rules are set, picom ignores shadow-exclude and active/inactive-opacity,",
+            "# so those are carried over here.",
+            "rules = (",
+            f'  {{ match = "!focused"; shadow-color = "{dim}"; opacity = {inactive:.2f}; }},',
+            f'  {{ match = "focused"; shadow-color = "{lit}"; opacity = {active:.2f}; }},',
+            f'  {{ match = "window_type *= \'menu\'"; shadow-color = "{lit}"; }},',
+        ]
+        block += [f'  {{ match = "{q(c)}"; shadow = false; }},' for c in excl]
+        block[-1] = block[-1].rstrip(",")   # libconfig: no comma after the last rule
+        block += [");", self.GLOW_END]
+        while self.lines and not self.lines[-1].strip():
+            self.lines.pop()
+        self.lines += [""] + block
 
     def save(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -769,9 +868,11 @@ class CompositorPreview(Gtk.DrawingArea):
             ox = v.get("shadow-offset-x", -12) + rad
             oy = v.get("shadow-offset-y", -12) + rad
             steps = 10
+            col = v.get("_glow_active" if active else "_glow_inactive") or v.get("_shadow_color") or "#000000"
+            sr, sg, sb = (int(col[i:i + 2], 16) / 255 for i in (1, 3, 5))
             for i in range(steps):
                 grow = rad * (1 - i / steps)
-                cr.set_source_rgba(0, 0, 0, op / steps * 1.4)
+                cr.set_source_rgba(sr, sg, sb, op / steps * 1.4)
                 self.rrect(cr, x + ox - grow, y + oy - grow, w + 2 * grow, h + 2 * grow, r + grow)
                 cr.fill()
         cr.save()
@@ -908,6 +1009,8 @@ class App(Gtk.Window):
         }
         for key, val in self.compositor_values().items():
             v["pc:" + key] = round(val, 2) if isinstance(val, float) else val
+        v["glow"] = self.w_glow.get_active()
+        v["glow-strength"] = round(self.w_glow_strength.get_value(), 2)
         if self.ob.present and self.w_obtheme is not None:
             v["obtheme"] = self.w_obtheme.get_active_text()
             v["desktops"] = int(self.w_desktops.get_value())
@@ -1086,6 +1189,8 @@ class App(Gtk.Window):
         p = Page("Compositor", "picom: shadows, fading, transparency, rounded corners and blur.")
         pc = self.pc
         self.w_pc = {}
+        sc = next((v.strip('"\'') for _, k, v in pc._top_level() if k == "shadow-color"), "#000000")
+        self.pc_shadow_color = sc if re.fullmatch(r"#[0-9a-fA-F]{6}", sc) else "#000000"
         status = Gtk.Label(xalign=0, wrap=True)
         if not pc.installed:
             status.set_text("picom isn't installed (sudo pacman -S picom). You can still set options; they'll be ready when it is.")
@@ -1131,6 +1236,21 @@ class App(Gtk.Window):
         p.add("Darkness", scale("shadow-opacity", 0.0, 1.0))
         p.add("Offset left/right", spin("shadow-offset-x", -40, 40, 1))
         p.add("Offset up/down", spin("shadow-offset-y", -40, 40, 1))
+        on, strength = pc.glow()
+        self.w_glow = Gtk.Switch(active=on, halign=Gtk.Align.START)
+        self.w_glow.connect("notify::active", self.preview_compositor)
+        self.w_glow_strength = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.1, 1.0, 0.05)
+        self.w_glow_strength.set_digits(2)
+        self.w_glow_strength.set_value(strength)
+        self.w_glow_strength.connect("value-changed", self.preview_compositor)
+        note = "The focused window and menus glow in the window theme's colour; other windows get a faint glow."
+        if pc.has_foreign_rules():
+            self.w_glow.set_sensitive(False)
+            note = "Your picom.conf already has its own rules section, so this is turned off to avoid changing it."
+        p.add("Glow in the theme's colour", self.w_glow, note)
+        p.add("Glow strength", self.w_glow_strength)
+        if getattr(self, "w_obtheme", None) is not None:
+            self.w_obtheme.connect("changed", self.preview_compositor)
         p.section("Transparency")
         p.add("Active window", scale("active-opacity"))
         p.add("Inactive windows", scale("inactive-opacity"))
@@ -1162,7 +1282,16 @@ class App(Gtk.Window):
         return out
 
     def preview_compositor(self, *_):
-        self.comp_preview.update(self.compositor_values())
+        v = self.compositor_values()
+        v["_shadow_color"] = self.pc_shadow_color
+        if getattr(self, "w_glow", None) is not None and self.w_glow.get_active():
+            theme = self.w_obtheme.get_active_text() if getattr(self, "w_obtheme", None) else \
+                (self.ob.theme() if self.ob.present else None)
+            accent = openbox_theme_accent(theme)
+            if accent:
+                k = self.w_glow_strength.get_value()
+                v["_glow_active"], v["_glow_inactive"] = _scale_hex(accent, k), _scale_hex(accent, k * 0.35)
+        self.comp_preview.update(v)
 
     def page_keys(self):
         box = Page("Keyboard Shortcuts",
@@ -1276,7 +1405,17 @@ class App(Gtk.Window):
 
         # ---- compositor (picom.conf) ----
         pc_changed = [k[3:] for k in ch if k.startswith("pc:")]
-        if pc_changed:
+        glow_keys = {"glow", "glow-strength", "obtheme", "pc:active-opacity", "pc:inactive-opacity"}
+        glow_dirty = ("glow" in ch) or (now.get("glow") and ch & glow_keys)
+        if glow_dirty:
+            theme = now.get("obtheme") or (self.ob.theme() if self.ob.present else None)
+            accent = openbox_theme_accent(theme) if now["glow"] else None
+            if now["glow"] and not accent:
+                self.status.set_text(f"Couldn't find a colour in the Openbox theme {theme!r}; glow not applied.")
+                return
+            self.pc.set_glow(now["glow"], accent, now["glow-strength"],
+                             now.get("pc:active-opacity", 1.0), now.get("pc:inactive-opacity", 1.0))
+        if pc_changed or glow_dirty:
             for key in pc_changed:
                 self.pc.set(key, now["pc:" + key])
                 if key == "fade-in-step":
