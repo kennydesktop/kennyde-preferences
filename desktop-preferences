@@ -920,8 +920,12 @@ def combo(items, active):
     return c
 
 
+def _tilde(path):
+    return "~" + path[len(HOME):] if path.startswith(HOME + os.sep) else path
+
+
 class Page(Gtk.Box):
-    def __init__(self, title, subtitle):
+    def __init__(self, title, subtitle, changes=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.set_border_width(22)
         h = Gtk.Label(xalign=0)
@@ -930,6 +934,12 @@ class Page(Gtk.Box):
         s.get_style_context().add_class("dim-label")
         self.pack_start(h, False, False, 0)
         self.pack_start(s, False, False, 0)
+        if changes:
+            c = Gtk.Label(xalign=0, wrap=True, selectable=True)
+            files = ", ".join(GLib.markup_escape_text(_tilde(f)) for f in changes)
+            c.set_markup(f"<small>Changes: <tt>{files}</tt></small>")
+            c.get_style_context().add_class("dim-label")
+            self.pack_start(c, False, False, 0)
         self.grid = Gtk.Grid(column_spacing=18, row_spacing=12, margin_top=8)
         self.pack_start(self.grid, False, False, 0)
         self.row = 0
@@ -967,11 +977,11 @@ class App(Gtk.Window):
         side = Gtk.StackSidebar(stack=stack)
         side.set_size_request(190, -1)
 
-        stack.add_titled(self._scroll(self.page_appearance()), "appearance", "Appearance")
-        stack.add_titled(self._scroll(self.page_fonts()), "fonts", "Fonts")
-        stack.add_titled(self._scroll(self.page_openbox()), "openbox", "Windows")
-        stack.add_titled(self.page_keys(), "keys", "Keyboard Shortcuts")
-        stack.add_titled(self._scroll(self.page_compositor()), "compositor", "Compositor")
+        stack.add_titled(self._scroll(self.page_appearance()), "appearance", "Appearance (GTK)")
+        stack.add_titled(self._scroll(self.page_fonts()), "fonts", "Fonts (GTK, Dock Menu)")
+        stack.add_titled(self._scroll(self.page_openbox()), "openbox", "Window Manager (Openbox)")
+        stack.add_titled(self.page_keys(), "keys", "Keyboard Shortcuts (Openbox)")
+        stack.add_titled(self._scroll(self.page_compositor()), "compositor", "Compositor (picom)")
 
         body = Gtk.Box()
         body.pack_start(side, False, False, 0)
@@ -1026,7 +1036,8 @@ class App(Gtk.Window):
 
     # ---- pages ----------------------------------------------------------
     def page_appearance(self):
-        p = Page("Appearance", "Themes for applications, icons and the mouse pointer.")
+        p = Page("Appearance (GTK)", "Themes for applications (GTK 2 and 3), icons and the mouse pointer.",
+                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", CURSOR_DEFAULT, XRESOURCES, XPROFILE])
         self.w_gtk = combo(gtk_themes(), self.xs.get("/Net/ThemeName", ""))
         self.w_icons = combo(icon_themes(), self.xs.get("/Net/IconThemeName", ""))
         self.w_cursor = combo(cursor_themes(), self.xs.get("/Gtk/CursorThemeName", ""))
@@ -1120,7 +1131,8 @@ class App(Gtk.Window):
         st.set_property("gtk-cursor-theme-size", int(self.w_csize.get_value()))
 
     def page_fonts(self):
-        p = Page("Fonts", "Fonts and text smoothing for applications and the Applications Menu.")
+        p = Page("Fonts (GTK, Dock Menu)", "Fonts and text smoothing for applications, and the Cairo-Dock Applications Menu font.",
+                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", GMENU_CONF])
         self.w_font = Gtk.FontButton(font=self.xs.get("/Gtk/FontName", "Sans 10"))
         self.w_mono = Gtk.FontButton(font=self.xs.get("/Gtk/MonospaceFontName", "Monospace 10"))
         p.add("Interface font", self.w_font)
@@ -1158,7 +1170,8 @@ class App(Gtk.Window):
         return p
 
     def page_openbox(self):
-        p = Page("Windows", "Openbox: window borders and title bars, menus and desktops.")
+        p = Page("Window Manager (Openbox)", "Window borders and title bars, window fonts, the desktop menu and desktops.",
+                 [OB_RC])
         if not self.ob.present:
             p.add("", Gtk.Label(label=f"No Openbox config found at {OB_RC}.", xalign=0))
             self.w_obtheme = None
@@ -1169,7 +1182,7 @@ class App(Gtk.Window):
         frame = Gtk.Frame()
         frame.add(self.win_preview)
         p.pack_start(frame, False, False, 0)
-        p.reorder_child(frame, 2)
+        p.reorder_child(frame, 3)
         p.section("Fonts")
         self.w_obfonts = {}
         for place, label in OB_FONT_PLACES:
@@ -1186,7 +1199,8 @@ class App(Gtk.Window):
         return p
 
     def page_compositor(self):
-        p = Page("Compositor", "picom: shadows, fading, transparency, rounded corners and blur.")
+        p = Page("Compositor (picom)", "Shadows and glow, fading, transparency, rounded corners and blur.",
+                 [self.pc.path])
         pc = self.pc
         self.w_pc = {}
         sc = next((v.strip('"\'') for _, k, v in pc._top_level() if k == "shadow-color"), "#000000")
@@ -1200,13 +1214,13 @@ class App(Gtk.Window):
         else:
             status.set_text("picom is " + ("running." if proc_running("picom") else "not running: Apply will start it."))
         p.pack_start(status, False, False, 0)
-        p.reorder_child(status, 2)
+        p.reorder_child(status, 3)
 
         self.comp_preview = CompositorPreview()
         frame = Gtk.Frame()
         frame.add(self.comp_preview)
         p.pack_start(frame, False, False, 0)
-        p.reorder_child(frame, 3)
+        p.reorder_child(frame, 4)
 
         def sw(key):
             w = Gtk.Switch(active=bool(pc.get(key)), halign=Gtk.Align.START)
@@ -1294,9 +1308,9 @@ class App(Gtk.Window):
         self.comp_preview.update(v)
 
     def page_keys(self):
-        box = Page("Keyboard Shortcuts",
-                   "Openbox shortcuts that run a program. Keys use Openbox names: W = Super, "
-                   "C = Ctrl, A = Alt, S = Shift, e.g. W-S-s or C-A-t.")
+        box = Page("Keyboard Shortcuts (Openbox)",
+                   "Shortcuts that run a program. Keys use Openbox names: W = Super, "
+                   "C = Ctrl, A = Alt, S = Shift, e.g. W-S-s or C-A-t.", [OB_RC])
         self.keystore = Gtk.ListStore(str, str)
         if self.ob.present:
             for k, c in self.ob.keybinds():
