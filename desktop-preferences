@@ -4,6 +4,8 @@
 Writes each setting where it actually takes effect (only what you change):
   * GTK theme, icons, cursor, fonts, text smoothing -> xfconf (xsettings channel,
     used by xfsettingsd) and ~/.config/gtk-3.0/settings.ini (+ ~/.gtkrc-2.0)
+  * Cursor, for everything outside GTK too -> ~/.icons/default/index.theme, ~/.Xresources
+    (merged live with xrdb), XCURSOR_THEME/XCURSOR_SIZE in ~/.xprofile, then `openbox --restart`
   * Applications Menu (Cairo-Dock GMenu) font and icon size -> GMenu.conf
   * Openbox window theme, fonts, desktops, keyboard shortcuts -> ~/.config/openbox/rc.xml
     (backed up to rc.xml.bak before each save), then `openbox --reconfigure`
@@ -18,6 +20,7 @@ import configparser
 import glob
 import os
 import shutil
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -36,6 +39,8 @@ DATA = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"))
 GTK3_INI = os.path.join(CONFIG, "gtk-3.0", "settings.ini")
 GTK2_RC = os.path.join(HOME, ".gtkrc-2.0")
 CURSOR_DEFAULT = os.path.join(HOME, ".icons", "default", "index.theme")
+XRESOURCES = os.path.join(HOME, ".Xresources")
+XPROFILE = os.path.join(HOME, ".xprofile")
 OB_RC = os.path.join(CONFIG, "openbox", "rc.xml")
 GMENU_CONF = os.path.join(CONFIG, "cairo-dock", "current_theme", "plug-ins", "GMenu", "GMenu.conf")
 
@@ -345,6 +350,73 @@ class OpenboxRC:
 def reconfigure_openbox():
     if shutil.which("openbox"):
         subprocess.run(["openbox", "--reconfigure"], capture_output=True)
+
+
+# --------------------------------------------------------------------------
+# X cursor: the theme Openbox, the desktop and non-GTK programs use
+# --------------------------------------------------------------------------
+
+def _edit_lines(path, match, new_lines):
+    """Replace every line for which match(line) is true with new_lines (once),
+    keeping the rest of the file as it was. Creates the file if needed."""
+    lines = []
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    out, placed = [], False
+    for ln in lines:
+        if match(ln):
+            if not placed:
+                out += new_lines
+                placed = True
+        else:
+            out.append(ln)
+    if not placed:
+        out += new_lines
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+
+
+def _running_env(name, var):
+    """Value of an environment variable in a running process (None if unset or not running)."""
+    r = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True)
+    pids = r.stdout.split()
+    if not pids:
+        return None
+    try:
+        with open(f"/proc/{pids[0]}/environ", "rb") as fh:
+            for item in fh.read().split(b"\0"):
+                k, _, v = item.decode(errors="replace").partition("=")
+                if k == var:
+                    return v
+    except OSError:
+        pass
+    return None
+
+
+def apply_x_cursor(theme, size):
+    """Point every cursor setting outside GTK at the same theme and size:
+    ~/.icons/default (X default), ~/.Xresources (and the live resource database),
+    ~/.xprofile (XCURSOR_* for the next login), then restart Openbox so it reloads
+    its cursors. Returns True if a re-login is still needed for Openbox, because it
+    was started with a different XCURSOR_THEME/XCURSOR_SIZE in its environment."""
+    _edit_lines(XRESOURCES, lambda ln: re.match(r"\s*Xcursor\.(theme|size)\s*:", ln),
+                [f"Xcursor.theme: {theme}", f"Xcursor.size: {size}"])
+    if shutil.which("xrdb"):
+        subprocess.run(["xrdb", "-merge"], input=f"Xcursor.theme: {theme}\nXcursor.size: {size}\n",
+                       text=True, capture_output=True)
+    _edit_lines(XPROFILE, lambda ln: re.match(r"\s*(export\s+)?XCURSOR_(THEME|SIZE)=", ln),
+                [f"export XCURSOR_THEME={theme}", f"export XCURSOR_SIZE={size}"])
+    os.environ["XCURSOR_THEME"], os.environ["XCURSOR_SIZE"] = theme, str(size)
+    relogin = False
+    if proc_running("openbox"):
+        env_theme = _running_env("openbox", "XCURSOR_THEME")
+        env_size = _running_env("openbox", "XCURSOR_SIZE")
+        relogin = (env_theme not in (None, theme)) or (env_size not in (None, str(size)))
+        subprocess.run(["openbox", "--restart"], capture_output=True)
+    if shutil.which("xsetroot"):
+        subprocess.run(["xsetroot", "-cursor_name", "left_ptr"], capture_output=True)
+    return relogin
 
 
 # --------------------------------------------------------------------------
@@ -1158,6 +1230,10 @@ class App(Gtk.Window):
             xs.set_cursor_default(now["cursor"])
         if "csize" in ch:
             xs.set("/Gtk/CursorThemeSize", now["csize"]); xs_changed = True
+        cursor_relogin = False
+        if ({"cursor", "csize"} & ch) and now["cursor"]:
+            cursor_relogin = apply_x_cursor(now["cursor"], now["csize"] or 24)
+            done.append("cursor")
         if "aa" in ch:
             xs.set("/Xft/Antialias", 1 if now["aa"] else 0); xs_changed = True
         if "hint" in ch and now["hint"]:
@@ -1218,7 +1294,10 @@ class App(Gtk.Window):
             GLib.timeout_add(1000, self._restart_dock)
             done.append("Applications Menu")
         self.initial = now
-        self.status.set_text("Applied: " + ", ".join(done) + "." if done else "Nothing to apply.")
+        msg = "Applied: " + ", ".join(done) + "." if done else "Nothing to apply."
+        if cursor_relogin:
+            msg += " Log out and back in for the new cursor on title bars and the desktop."
+        self.status.set_text(msg)
 
     def _restart_dock(self):
         self.gm.save()

@@ -5,7 +5,7 @@ ObConf that writes each setting where it actually takes effect.
 
 | Page | Settings | Written to |
 |---|---|---|
-| Appearance | Application (GTK) theme, icon theme, cursor theme and size | xfconf `xsettings` channel (used by `xfsettingsd`), `~/.config/gtk-3.0/settings.ini`, `~/.gtkrc-2.0`, `~/.icons/default/index.theme` |
+| Appearance | Application (GTK) theme, icon theme, cursor theme and size | xfconf `xsettings` channel (used by `xfsettingsd`), `~/.config/gtk-3.0/settings.ini`, `~/.gtkrc-2.0`, `~/.icons/default/index.theme`, `~/.Xresources` (`Xcursor.theme`/`Xcursor.size`, merged live), `~/.xprofile` (`XCURSOR_THEME`/`XCURSOR_SIZE`); Openbox is restarted so title bars and the desktop pick up the cursor |
 | Fonts | Interface and monospace fonts, text smoothing, menu icon size; Applications Menu (Cairo-Dock GMenu) font | the same, plus Cairo-Dock's `GMenu.conf` (the dock restarts to apply it) |
 | Windows | Openbox window theme, title-bar / menu / on-screen-display fonts, number of desktops | `~/.config/openbox/rc.xml`, then `openbox --reconfigure` |
 | Keyboard Shortcuts | Openbox shortcuts that run a program (add, edit, remove) | `~/.config/openbox/rc.xml` |
