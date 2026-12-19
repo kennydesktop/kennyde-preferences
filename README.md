@@ -5,11 +5,11 @@ ObConf that writes each setting where it actually takes effect.
 
 | Page | Settings | Written to |
 |---|---|---|
-| Appearance (GTK) | Application (GTK) theme, icon theme, cursor theme and size | xfconf `xsettings` channel (used by `xfsettingsd`), `~/.config/gtk-3.0/settings.ini`, `~/.gtkrc-2.0`, `~/.icons/default/index.theme`, `~/.Xresources` (`Xcursor.theme`/`Xcursor.size`, merged live), `~/.xprofile` (`XCURSOR_THEME`/`XCURSOR_SIZE`); Openbox is restarted so title bars and the desktop pick up the cursor |
-| Fonts (GTK, Dock Menu) | Interface and monospace fonts, text smoothing, menu icon size; Applications Menu (Cairo-Dock GMenu) font | the same, plus Cairo-Dock's `GMenu.conf` (the dock restarts to apply it) |
-| Window Manager (Openbox) | Openbox window theme, title-bar / menu / on-screen-display fonts, number of desktops | `~/.config/openbox/rc.xml`, then `openbox --reconfigure` |
-| Keyboard Shortcuts (Openbox) | Openbox shortcuts that run a program (add, edit, remove) | `~/.config/openbox/rc.xml` |
-| Compositor (picom) | picom: shadows (softness, darkness, offset), transparency (active, inactive, title bars), rounded corners, fading, background blur, backend, VSync | `~/.config/picom/picom.conf` (only the changed lines; comments, rules and blocks are kept; backed up to `picom.conf.bak`), then picom reloads (or starts if it isn't running and Compiz isn't) |
+| Appearance | Application (GTK) theme, icon theme, cursor theme and size | xfconf `xsettings` channel (used by `xfsettingsd`), `~/.config/gtk-3.0/settings.ini`, `~/.gtkrc-2.0`, `~/.icons/default/index.theme`, `~/.Xresources` (`Xcursor.theme`/`Xcursor.size`, merged live), `~/.xprofile` (`XCURSOR_THEME`/`XCURSOR_SIZE`); Openbox is restarted so title bars and the desktop pick up the cursor |
+| Fonts | Interface and monospace fonts, text smoothing, menu icon size; Applications Menu (Cairo-Dock GMenu) font | the same, plus Cairo-Dock's `GMenu.conf` (the dock restarts to apply it) |
+| Windows | Openbox window theme, title-bar / menu / on-screen-display fonts, number of desktops | `~/.config/openbox/rc.xml`, then `openbox --reconfigure` |
+| Keyboard Shortcuts | Openbox shortcuts that run a program (add, edit, remove) | `~/.config/openbox/rc.xml` |
+| Compositor | picom: shadows (softness, darkness, offset), transparency (active, inactive, title bars), rounded corners, fading, background blur, backend, VSync | `~/.config/picom/picom.conf` (only the changed lines; comments, rules and blocks are kept; backed up to `picom.conf.bak`), then picom reloads (or starts if it isn't running and Compiz isn't) |
 
 Each page has a live preview: picking an application theme restyles the app itself (with
 sample widgets, a row of icons from the chosen icon theme and an area to try the cursor),
@@ -30,7 +30,11 @@ Dependencies: `python-gobject`, `python-cairo`, `gtk3`, `procps-ng` (pgrep/pkill
 ```sh
 sudo ln -sf "$PWD/desktop-preferences" /usr/local/bin/desktop-preferences
 install -Dm644 desktop-preferences.desktop ~/.local/share/applications/desktop-preferences.desktop
+install -Dm644 icons/desktop-preferences.svg ~/.local/share/icons/hicolor/scalable/apps/desktop-preferences.svg
 ```
+
+The icon (a glass monitor with three glowing sliders) is from the Kenny Glow icon theme, which
+also carries it; the copy in `icons/` is the fallback for other icon themes.
 
 ## License
 

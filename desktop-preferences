@@ -967,7 +967,7 @@ class App(Gtk.Window):
     def __init__(self):
         super().__init__(title=APP_NAME)
         self.set_default_size(820, 740)
-        self.set_icon_name("preferences-desktop-theme")
+        self.set_icon_name("desktop-preferences")
         self.xs = XSettings()
         self.gm = GMenuConf()
         self.ob = OpenboxRC()
