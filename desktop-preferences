@@ -643,9 +643,10 @@ class PicomConf:
             "# While rules are set, picom ignores shadow-exclude and active/inactive-opacity,",
             "# so those are carried over here.",
             "rules = (",
-            f'  {{ match = "!focused"; shadow-color = "{dim}"; opacity = {inactive:.2f}; }},',
-            f'  {{ match = "focused"; shadow-color = "{lit}"; opacity = {active:.2f}; }},',
-            f'  {{ match = "window_type *= \'menu\'"; shadow-color = "{lit}"; }},',
+            # with rules in use, a window only gets a shadow if a rule turns it on
+            f'  {{ match = "!focused"; shadow = true; shadow-color = "{dim}"; opacity = {inactive:.2f}; }},',
+            f'  {{ match = "focused"; shadow = true; shadow-color = "{lit}"; opacity = {active:.2f}; }},',
+            f'  {{ match = "window_type *= \'menu\'"; shadow = true; shadow-color = "{lit}"; }},',
         ]
         block += [f'  {{ match = "{q(c)}"; shadow = false; }},' for c in excl]
         block[-1] = block[-1].rstrip(",")   # libconfig: no comma after the last rule
