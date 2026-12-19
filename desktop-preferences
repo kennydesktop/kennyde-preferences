@@ -604,14 +604,37 @@ class PicomConf:
                     break
         return re.findall(r'"([^"]*)"', " ".join(txt))
 
+    PARKED = "#(off while the theme glow is on; Desktop Preferences restores it) "
+    OLD_STYLE = ("shadow-exclude", "active-opacity", "inactive-opacity")
+
+    def _park_old_style(self, park):
+        """While `rules` is set, picom ignores old-style rule options and pops up a warning
+        about them, so comment them out (their values are carried into the rules)."""
+        if park:
+            depth_lines = {i for i, k, _ in self._top_level() if k in self.OLD_STYLE}
+            for i in sorted(depth_lines):
+                j = i
+                self.lines[i] = self.PARKED + self.lines[i]
+                # a multi-line array: park its continuation lines too
+                opened = self.lines[i].count("[") - self.lines[i].count("]")
+                while opened > 0 and j + 1 < len(self.lines):
+                    j += 1
+                    opened += self.lines[j].count("[") - self.lines[j].count("]")
+                    self.lines[j] = self.PARKED + self.lines[j]
+        else:
+            self.lines = [ln[len(self.PARKED):] if ln.startswith(self.PARKED) else ln for ln in self.lines]
+
     def set_glow(self, on, color=None, strength=0.6, active=1.0, inactive=1.0):
         span = self._glow_span()
         if span:
             del self.lines[span[0]:span[1] + 1]
+        self._park_old_style(False)
         if not on or not color:
             return
         excl = self.shadow_excludes() or ["window_type = 'dock'", "window_type = 'desktop'"]
-        lit, dim = _scale_hex(color, strength), _scale_hex(color, strength * 0.35)
+        # strength 0.1..1: focused glow 55-100% of the theme colour's brightness, others 25-45%
+        lit = _scale_hex(color, 0.5 + 0.5 * strength)
+        dim = _scale_hex(color, 0.23 + 0.22 * strength)
         q = lambda c: c.replace('"', "'")
         block = [
             self.GLOW_BEGIN,
@@ -626,6 +649,7 @@ class PicomConf:
         block += [f'  {{ match = "{q(c)}"; shadow = false; }},' for c in excl]
         block[-1] = block[-1].rstrip(",")   # libconfig: no comma after the last rule
         block += [");", self.GLOW_END]
+        self._park_old_style(True)
         while self.lines and not self.lines[-1].strip():
             self.lines.pop()
         self.lines += [""] + block
@@ -1348,7 +1372,7 @@ class App(Gtk.Window):
             accent = openbox_theme_accent(theme)
             if accent:
                 k = self.w_glow_strength.get_value()
-                v["_glow_active"], v["_glow_inactive"] = _scale_hex(accent, k), _scale_hex(accent, k * 0.35)
+                v["_glow_active"], v["_glow_inactive"] = _scale_hex(accent, 0.5 + 0.5 * k), _scale_hex(accent, 0.23 + 0.22 * k)
         self.comp_preview.update(v)
 
     def page_keys(self):
