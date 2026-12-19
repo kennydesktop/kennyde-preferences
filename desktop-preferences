@@ -920,19 +920,60 @@ def combo(items, active):
     return c
 
 
+def set_combo(c, text):
+    """Select `text` in a ComboBoxText, adding it if it isn't listed."""
+    model = c.get_model()
+    for i, row in enumerate(model):
+        if row[0] == text:
+            c.set_active(i)
+            return
+    c.append_text(text)
+    c.set_active(len(model) - 1)
+
+
+# Arch's stock settings, used by "Reset to defaults". Openbox and picom values come from their
+# system-wide example configs when those exist.
+STOCK_GTK = {"gtk": "Adwaita", "icons": "Adwaita", "cursor": "Adwaita", "csize": 24}
+STOCK_FONTS = {"font": "Sans 10", "mono": "Monospace 10", "aa": True, "hint": "hintslight",
+               "rgba": "none", "menu_icons": 16, "menu_font": "Sans 10"}
+OB_SYSTEM_RC = "/etc/xdg/openbox/rc.xml"
+
+
+def stock_openbox():
+    rc = OpenboxRC(OB_SYSTEM_RC)
+    if not rc.present:
+        return {"theme": "Clearlooks", "fonts": {}, "desktops": 4, "keys": []}
+    fonts = {place: ob_to_pango(rc.font(place)) for place, _ in OB_FONT_PLACES if rc.font(place)}
+    return {"theme": rc.theme() or "Clearlooks", "fonts": fonts, "desktops": rc.desktops(), "keys": rc.keybinds()}
+
+
+def stock_picom():
+    pc = PicomConf.__new__(PicomConf)
+    src = next((p for p in PICOM_SYSTEM if os.path.isfile(p)), None)
+    pc.lines = open(src, encoding="utf-8", errors="replace").read().split("\n") if src else []
+    return {key: pc.get(key) for key in PICOM_KEYS}
+
+
 def _tilde(path):
     return "~" + path[len(HOME):] if path.startswith(HOME + os.sep) else path
 
 
 class Page(Gtk.Box):
-    def __init__(self, title, subtitle, changes=None):
+    def __init__(self, title, subtitle, changes=None, reset=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.set_border_width(22)
         h = Gtk.Label(xalign=0)
         h.set_markup(f"<span size='x-large' weight='bold'>{GLib.markup_escape_text(title)}</span>")
         s = Gtk.Label(label=subtitle, xalign=0, wrap=True)
         s.get_style_context().add_class("dim-label")
-        self.pack_start(h, False, False, 0)
+        head = Gtk.Box(spacing=12)
+        head.pack_start(h, True, True, 0)
+        if reset:
+            rb = Gtk.Button(label="Reset to defaults", valign=Gtk.Align.CENTER)
+            rb.set_tooltip_text("Fill in Arch's stock settings for this page. Nothing is saved until you press Apply.")
+            rb.connect("clicked", lambda *_: reset())
+            head.pack_end(rb, False, False, 0)
+        self.pack_start(head, False, False, 0)
         self.pack_start(s, False, False, 0)
         if changes:
             c = Gtk.Label(xalign=0, wrap=True, selectable=True)
@@ -1037,7 +1078,8 @@ class App(Gtk.Window):
     # ---- pages ----------------------------------------------------------
     def page_appearance(self):
         p = Page("Appearance (GTK)", "Themes for applications (GTK 2 and 3), icons and the mouse pointer.",
-                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", CURSOR_DEFAULT, XRESOURCES, XPROFILE])
+                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", CURSOR_DEFAULT, XRESOURCES, XPROFILE],
+                 reset=lambda: self.reset_page("Appearance (GTK)", self.defaults_appearance()))
         self.w_gtk = combo(gtk_themes(), self.xs.get("/Net/ThemeName", ""))
         self.w_icons = combo(icon_themes(), self.xs.get("/Net/IconThemeName", ""))
         self.w_cursor = combo(cursor_themes(), self.xs.get("/Gtk/CursorThemeName", ""))
@@ -1132,7 +1174,8 @@ class App(Gtk.Window):
 
     def page_fonts(self):
         p = Page("Fonts (GTK, Dock Menu)", "Fonts and text smoothing for applications, and the Cairo-Dock Applications Menu font.",
-                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", GMENU_CONF])
+                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", GMENU_CONF],
+                 reset=lambda: self.reset_page("Fonts (GTK, Dock Menu)", self.defaults_fonts()))
         self.w_font = Gtk.FontButton(font=self.xs.get("/Gtk/FontName", "Sans 10"))
         self.w_mono = Gtk.FontButton(font=self.xs.get("/Gtk/MonospaceFontName", "Monospace 10"))
         p.add("Interface font", self.w_font)
@@ -1171,7 +1214,8 @@ class App(Gtk.Window):
 
     def page_openbox(self):
         p = Page("Window Manager (Openbox)", "Window borders and title bars, window fonts, the desktop menu and desktops.",
-                 [OB_RC])
+                 [OB_RC], reset=(lambda: self.reset_page("Window Manager (Openbox)", self.defaults_openbox()))
+                 if self.ob.present else None)
         if not self.ob.present:
             p.add("", Gtk.Label(label=f"No Openbox config found at {OB_RC}.", xalign=0))
             self.w_obtheme = None
@@ -1200,7 +1244,7 @@ class App(Gtk.Window):
 
     def page_compositor(self):
         p = Page("Compositor (picom)", "Shadows and glow, fading, transparency, rounded corners and blur.",
-                 [self.pc.path])
+                 [self.pc.path], reset=lambda: self.reset_page("Compositor (picom)", self.defaults_compositor()))
         pc = self.pc
         self.w_pc = {}
         sc = next((v.strip('"\'') for _, k, v in pc._top_level() if k == "shadow-color"), "#000000")
@@ -1310,7 +1354,9 @@ class App(Gtk.Window):
     def page_keys(self):
         box = Page("Keyboard Shortcuts (Openbox)",
                    "Shortcuts that run a program. Keys use Openbox names: W = Super, "
-                   "C = Ctrl, A = Alt, S = Shift, e.g. W-S-s or C-A-t.", [OB_RC])
+                   "C = Ctrl, A = Alt, S = Shift, e.g. W-S-s or C-A-t.", [OB_RC],
+                   reset=(lambda: self.reset_page("Keyboard Shortcuts (Openbox)", self.defaults_keys()))
+                   if self.ob.present else None)
         self.keystore = Gtk.ListStore(str, str)
         if self.ob.present:
             for k, c in self.ob.keybinds():
@@ -1351,6 +1397,113 @@ class App(Gtk.Window):
         model, it = self.keyview.get_selection().get_selected()
         if it:
             model.remove(it)
+
+    # ---- reset to defaults ----------------------------------------------
+    # Each defaults_* returns [(label, current text, default text, setter)] for that page.
+    @staticmethod
+    def _font_item(label, fb, default, after=None):
+        def setter():
+            fb.set_font(default)
+            if after:
+                after()
+        return (label, fb.get_font(), default, setter)
+
+    def defaults_appearance(self):
+        d = STOCK_GTK
+        return [
+            ("Application theme", self.w_gtk.get_active_text(), d["gtk"], lambda: set_combo(self.w_gtk, d["gtk"])),
+            ("Icon theme", self.w_icons.get_active_text(), d["icons"], lambda: set_combo(self.w_icons, d["icons"])),
+            ("Cursor theme", self.w_cursor.get_active_text(), d["cursor"], lambda: set_combo(self.w_cursor, d["cursor"])),
+            ("Cursor size", str(int(self.w_csize.get_value())), str(d["csize"]), lambda: self.w_csize.set_value(d["csize"])),
+        ]
+
+    def defaults_fonts(self):
+        d = STOCK_FONTS
+        onoff = lambda b: "on" if b else "off"  # noqa: E731
+        items = [
+            self._font_item("Interface font", self.w_font, d["font"], self.preview_fonts),
+            self._font_item("Monospace font", self.w_mono, d["mono"], self.preview_fonts),
+            ("Antialiasing", onoff(self.w_aa.get_active()), onoff(d["aa"]), lambda: self.w_aa.set_active(d["aa"])),
+            ("Hinting", self.w_hint.get_active_text(), d["hint"], lambda: set_combo(self.w_hint, d["hint"])),
+            ("Sub-pixel order", self.w_rgba.get_active_text(), d["rgba"], lambda: set_combo(self.w_rgba, d["rgba"])),
+            ("Menu icon size", str(int(self.w_menu_icons.get_value())), str(d["menu_icons"]),
+             lambda: self.w_menu_icons.set_value(d["menu_icons"])),
+        ]
+        if self.w_menu_font:
+            items.append(self._font_item("Menu font", self.w_menu_font, d["menu_font"]))
+        return items
+
+    def defaults_openbox(self):
+        d = stock_openbox()
+        items = [("Window theme", self.w_obtheme.get_active_text(), d["theme"],
+                  lambda: set_combo(self.w_obtheme, d["theme"]))]
+        for place, label in OB_FONT_PLACES:
+            if place in d["fonts"]:
+                items.append(self._font_item(label, self.w_obfonts[place], d["fonts"][place], self.preview_windows))
+        items.append(("Number of desktops", str(int(self.w_desktops.get_value())), str(d["desktops"]),
+                      lambda: self.w_desktops.set_value(d["desktops"])))
+        return items
+
+    def defaults_keys(self):
+        stock = stock_openbox()["keys"]
+        now = [(r[0], r[1]) for r in self.keystore]
+
+        def setter():
+            self.keystore.clear()
+            for k, c in stock:
+                self.keystore.append([k, c])
+        show = lambda binds: ", ".join(k for k, _ in binds) or "none"  # noqa: E731
+        return [("Program shortcuts", show(now), show(stock), setter)] if now != stock else []
+
+    def defaults_compositor(self):
+        d = stock_picom()
+        items = []
+        labels = {"shadow": "Shadows", "shadow-radius": "Shadow softness", "shadow-opacity": "Shadow darkness",
+                  "shadow-offset-x": "Shadow offset left/right", "shadow-offset-y": "Shadow offset up/down",
+                  "active-opacity": "Active window opacity", "inactive-opacity": "Inactive window opacity",
+                  "frame-opacity": "Title bar opacity", "corner-radius": "Rounded corners", "fading": "Fading",
+                  "fade-in-step": "Fade speed", "blur-background": "Blur", "blur-strength": "Blur strength",
+                  "backend": "Backend", "vsync": "VSync"}
+        now = self.compositor_values()
+        fmt = lambda v: ("on" if v else "off") if isinstance(v, bool) else (f"{v:g}" if isinstance(v, float) else str(v))  # noqa: E731
+        for key, w in self.w_pc.items():
+            if key not in d:
+                continue
+            want = d[key]
+
+            def setter(w=w, want=want):
+                if isinstance(w, Gtk.Switch):
+                    w.set_active(bool(want))
+                elif isinstance(w, Gtk.ComboBoxText):
+                    set_combo(w, str(want))
+                else:
+                    w.set_value(want)
+            items.append((labels.get(key, key), fmt(now[key]), fmt(want), setter))
+        if self.w_glow.get_sensitive():
+            items.append(("Glow in the theme's colour", fmt(self.w_glow.get_active()), "off",
+                          lambda: self.w_glow.set_active(False)))
+        return items
+
+    def reset_page(self, title, items):
+        changes = [it for it in items if str(it[1]) != str(it[2])]
+        if not changes:
+            self.status.set_text(f"{title} is already on the default settings.")
+            return
+        lines = "\n".join(f"<b>{GLib.markup_escape_text(lab)}</b>: {GLib.markup_escape_text(str(cur))}"
+                          f"  →  {GLib.markup_escape_text(str(new))}" for lab, cur, new, _ in changes)
+        dlg = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.NONE, text=f"Reset {title} to the defaults?")
+        dlg.format_secondary_markup(lines + "\n\nThis fills in the settings; press <b>Apply</b> to save them.")
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Reset", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        for _, _, _, setter in changes:
+            setter()
+        self.status.set_text(f"Defaults filled in for {title}. Press Apply to save them.")
 
     # ---- apply ----------------------------------------------------------
     def on_apply(self, *_):

@@ -17,6 +17,8 @@ the Fonts page shows sample text, and the Windows page draws an active and an in
 window and a menu in the selected Openbox theme's colours and fonts. Nothing is saved until
 you press Apply.
 
+Every page has a **Reset to defaults** button that fills in Arch's stock settings for that page (GTK: Adwaita themes, Sans 10, slight hinting, greyscale smoothing; Openbox and picom: the values in `/etc/xdg/openbox/rc.xml` and `/etc/xdg/picom.conf`). It lists what will change and asks first, and nothing is saved until you press Apply.
+
 Only settings you change are written. `rc.xml` is backed up to `rc.xml.bak` before each
 save, and its comments and other shortcuts (window and desktop actions) are kept.
 
