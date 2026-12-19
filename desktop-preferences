@@ -24,6 +24,7 @@ import os
 import shutil
 import re
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 
 import gi
@@ -662,17 +663,25 @@ class PicomConf:
             fh.write("\n".join(self.lines).rstrip("\n") + "\n")
 
     def reload_or_start(self):
-        """picom re-reads its config on SIGUSR1. Returns a short status string."""
-        if proc_running("picom"):
-            subprocess.run(["pkill", "-USR1", "-x", "picom"])
-            return "picom reloaded"
+        """Restart picom so it reads the new config. (Its SIGUSR1 reload can die when the
+        config switches to or from `rules`, leaving no compositor.) Returns a short status."""
         if proc_running("compiz"):
             return "not started: Compiz is running"
-        if self.installed:
-            subprocess.Popen(["picom", "--config", self.path], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-            return "picom started"
-        return "picom is not installed"
+        if not self.installed:
+            return "picom is not installed"
+        was = proc_running("picom")
+        if was:
+            subprocess.run(["pkill", "-x", "picom"])
+            for _ in range(30):                     # up to 3 s for it to let go of the screen
+                if not proc_running("picom"):
+                    break
+                time.sleep(0.1)
+        try:   # with -b picom forks into the background and this returns
+            subprocess.run(["picom", "-b", "--config", self.path], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, start_new_session=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        return "picom restarted" if was else "picom started"
 
 
 # --------------------------------------------------------------------------
