@@ -10,6 +10,7 @@ ObConf that writes each setting where it actually takes effect.
 | Windows | Openbox window theme, title-bar / menu / on-screen-display fonts, number of desktops | `~/.config/openbox/rc.xml`, then `openbox --reconfigure` |
 | Keyboard Shortcuts | Openbox shortcuts that run a program (add, edit, remove) | `~/.config/openbox/rc.xml` |
 | Compositor | picom: shadows (softness, darkness, offset), transparency (active, inactive, title bars), rounded corners, fading, background blur, backend, VSync | `~/.config/picom/picom.conf` (only the changed lines; comments, rules and blocks are kept; backed up to `picom.conf.bak`), then picom reloads (or starts if it isn't running and Compiz isn't) |
+| Wallpaper | Desktop background: image (thumbnails of a folder, or any file), how it fits (fill, fit, centre, stretch, tile) and the colour around it, with a live preview | set with `feh`, which saves it to `~/.fehbg` (run at login) |
 
 Each page has a live preview: picking an application theme restyles the app itself (with
 sample widgets, a row of icons from the chosen icon theme and an area to try the cursor),

@@ -32,7 +32,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gtk, Gdk, Pango, PangoCairo, GLib  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, Pango, PangoCairo, GLib  # noqa: E402
 
 APP_NAME = "Desktop Preferences"
 HOME = os.path.expanduser("~")
@@ -46,6 +47,12 @@ XRESOURCES = os.path.join(HOME, ".Xresources")
 XPROFILE = os.path.join(HOME, ".xprofile")
 OB_RC = os.path.join(CONFIG, "openbox", "rc.xml")
 GMENU_CONF = os.path.join(CONFIG, "cairo-dock", "current_theme", "plug-ins", "GMenu", "GMenu.conf")
+FEHBG = os.path.join(HOME, ".fehbg")
+WALL_DIRS = [os.path.join(HOME, "Pictures", "Wallpapers"), os.path.join(HOME, "Pictures"), "/usr/share/backgrounds"]
+WALL_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".svg")
+# feh's modes: (feh option, label)
+WALL_MODES = [("fill", "Fill the screen (crop the edges)"), ("max", "Fit inside the screen"),
+              ("center", "Centre at actual size"), ("scale", "Stretch to the screen"), ("tile", "Tile")]
 
 THEME_DIRS = [os.path.join(HOME, ".themes"), os.path.join(DATA, "themes"), "/usr/local/share/themes", "/usr/share/themes"]
 ICON_DIRS = [os.path.join(HOME, ".icons"), os.path.join(DATA, "icons"), "/usr/local/share/icons", "/usr/share/icons"]
@@ -988,6 +995,117 @@ def stock_picom():
     return {key: pc.get(key) for key in PICOM_KEYS}
 
 
+def read_fehbg():
+    """(image, mode, background colour) from ~/.fehbg, or defaults."""
+    img, mode, bg = None, "fill", "#000000"
+    try:
+        text = open(FEHBG, encoding="utf-8").read()
+    except OSError:
+        return img, mode, bg
+    import shlex
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("feh"):
+            continue
+        try:
+            args = shlex.split(line)
+        except ValueError:
+            continue
+        for i, a in enumerate(args):
+            if a.startswith("--bg-"):
+                mode = a[5:]
+            elif a == "--image-bg" and i + 1 < len(args):
+                bg = args[i + 1]
+        files = [a for a in args[1:] if not a.startswith("-") and os.path.isfile(a)]
+        if files:
+            img = files[0]
+    return img, mode, bg
+
+
+def set_wallpaper(img, mode, bg):
+    """Set it with feh, which also writes ~/.fehbg (run at login). Returns an error or None."""
+    if not shutil.which("feh"):
+        return "feh isn't installed (sudo pacman -S feh)"
+    cmd = ["feh", f"--bg-{mode}"]
+    if mode in ("max", "center", "tile") and bg:
+        cmd += ["--image-bg", bg]
+    r = subprocess.run(cmd + [img], capture_output=True, text=True)
+    if r.returncode:
+        return (r.stderr or "feh failed").strip().splitlines()[-1]
+    try:
+        os.chmod(FEHBG, 0o755)
+    except OSError:
+        pass
+    return None
+
+
+class WallpaperPreview(Gtk.DrawingArea):
+    """The chosen image on a small screen, drawn the way feh will place it."""
+
+    def __init__(self):
+        super().__init__()
+        scr = Gdk.Screen.get_default()
+        self.aspect = (scr.get_width() / scr.get_height()) if scr and scr.get_height() else 16 / 10
+        self.set_size_request(-1, 210)
+        self.pix, self.mode, self.bg = None, "fill", "#000000"
+        self.connect("draw", self.on_draw)
+
+    def update(self, path, mode, bg):
+        self.mode, self.bg = mode, bg
+        try:
+            self.pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 900, 900, True) if path else None
+        except GLib.Error:
+            self.pix = None
+        self.queue_draw()
+
+    def on_draw(self, widget, cr):
+        aw, ah = widget.get_allocated_width(), widget.get_allocated_height()
+        h = ah - 20
+        w = h * self.aspect
+        if w > aw - 20:
+            w = aw - 20
+            h = w / self.aspect
+        x0, y0 = (aw - w) / 2, (ah - h) / 2
+        cr.set_source_rgb(0.05, 0.06, 0.08)
+        cr.rectangle(x0 - 6, y0 - 6, w + 12, h + 12)
+        cr.fill()
+        c = Gdk.RGBA()
+        c.parse(self.bg or "#000000")
+        cr.set_source_rgb(c.red, c.green, c.blue)
+        cr.rectangle(x0, y0, w, h)
+        cr.fill()
+        if not self.pix:
+            return
+        pw, ph = self.pix.get_width(), self.pix.get_height()
+        scr_w = Gdk.Screen.get_default().get_width() if Gdk.Screen.get_default() else 2560
+        real = w / scr_w        # how big one screen pixel is in the preview
+        cr.save()
+        cr.rectangle(x0, y0, w, h)
+        cr.clip()
+        if self.mode == "tile":
+            k = real * 2        # tiles at roughly actual size (the preview image is downscaled)
+            cr.translate(x0, y0)
+            cr.scale(k, k)
+            Gdk.cairo_set_source_pixbuf(cr, self.pix, 0, 0)
+            import cairo
+            cr.get_source().set_extend(cairo.EXTEND_REPEAT)
+            cr.paint()
+        else:
+            if self.mode == "fill":
+                sx = sy = max(w / pw, h / ph)
+            elif self.mode == "max":
+                sx = sy = min(w / pw, h / ph)
+            elif self.mode == "scale":
+                sx, sy = w / pw, h / ph
+            else:               # centre at actual size
+                sx = sy = real * 2
+            cr.translate(x0 + (w - pw * sx) / 2, y0 + (h - ph * sy) / 2)
+            cr.scale(sx, sy)
+            Gdk.cairo_set_source_pixbuf(cr, self.pix, 0, 0)
+            cr.paint()
+        cr.restore()
+
+
 def _tilde(path):
     return "~" + path[len(HOME):] if path.startswith(HOME + os.sep) else path
 
@@ -1057,6 +1175,7 @@ class App(Gtk.Window):
         stack.add_titled(self._scroll(self.page_openbox()), "openbox", "Window Manager (Openbox)")
         stack.add_titled(self.page_keys(), "keys", "Keyboard Shortcuts (Openbox)")
         stack.add_titled(self._scroll(self.page_compositor()), "compositor", "Compositor (picom)")
+        stack.add_titled(self._scroll(self.page_wallpaper()), "wallpaper", "Wallpaper (feh)")
 
         body = Gtk.Box()
         body.pack_start(side, False, False, 0)
@@ -1094,6 +1213,9 @@ class App(Gtk.Window):
         }
         for key, val in self.compositor_values().items():
             v["pc:" + key] = round(val, 2) if isinstance(val, float) else val
+        v["wall"] = self.wall_path
+        v["wall-mode"] = WALL_MODES[max(0, self.w_wall_mode.get_active())][0]
+        v["wall-bg"] = self.w_wall_bg.get_rgba().to_string()
         v["glow"] = self.w_glow.get_active()
         v["glow-strength"] = round(self.w_glow_strength.get_value(), 2)
         if self.ob.present and self.w_obtheme is not None:
@@ -1385,6 +1507,116 @@ class App(Gtk.Window):
                 v["_glow_active"], v["_glow_inactive"] = _scale_hex(accent, 0.5 + 0.5 * k), _scale_hex(accent, 0.23 + 0.22 * k)
         self.comp_preview.update(v)
 
+    def page_wallpaper(self):
+        p = Page("Wallpaper (feh)", "The desktop background: pick an image and how it fits the screen.", [FEHBG],
+                 reset=lambda: self.reset_page("Wallpaper (feh)", self.defaults_wallpaper()))
+        img, mode, bg = read_fehbg()
+        self.wall_path = img
+        if not shutil.which("feh"):
+            p.add("", Gtk.Label(label="feh isn't installed (sudo pacman -S feh); it sets the wallpaper.", xalign=0))
+        self.wall_preview = WallpaperPreview()
+        frame = Gtk.Frame()
+        frame.add(self.wall_preview)
+        p.pack_start(frame, False, False, 0)
+        p.reorder_child(frame, 3)
+
+        self.w_wall_file = Gtk.FileChooserButton(title="Choose a wallpaper", action=Gtk.FileChooserAction.OPEN)
+        flt = Gtk.FileFilter()
+        flt.set_name("Images")
+        for e in WALL_EXT:
+            flt.add_pattern("*" + e)
+            flt.add_pattern("*" + e.upper())
+        self.w_wall_file.add_filter(flt)
+        if img:
+            self.w_wall_file.set_filename(img)
+        self.w_wall_file.connect("file-set", lambda b: self._pick_wall(b.get_filename()))
+        p.add("Image", self.w_wall_file)
+        self.w_wall_mode = Gtk.ComboBoxText()
+        for _, label in WALL_MODES:
+            self.w_wall_mode.append_text(label)
+        modes = [m for m, _ in WALL_MODES]
+        self.w_wall_mode.set_active(modes.index(mode) if mode in modes else 0)
+        self.w_wall_mode.connect("changed", self.preview_wallpaper)
+        p.add("Fit", self.w_wall_mode)
+        rgba = Gdk.RGBA()
+        rgba.parse(bg if bg else "#000000")
+        self.w_wall_bg = Gtk.ColorButton(rgba=rgba, halign=Gtk.Align.START)
+        self.w_wall_bg.connect("color-set", self.preview_wallpaper)
+        p.add("Background colour", self.w_wall_bg, "Shows around the image when it doesn't cover the screen.")
+
+        p.section("Pictures")
+        folders = [d for d in WALL_DIRS if os.path.isdir(d)]
+        start = os.path.dirname(img) if img and os.path.isdir(os.path.dirname(img)) else (folders[0] if folders else HOME)
+        self.w_wall_dir = Gtk.FileChooserButton(title="Folder of wallpapers", action=Gtk.FileChooserAction.SELECT_FOLDER)
+        self.w_wall_dir.set_filename(start)
+        self.w_wall_dir.connect("file-set", lambda b: self._fill_walls(b.get_filename()))
+        p.add("Folder", self.w_wall_dir)
+        self.wall_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.SINGLE, max_children_per_line=6,
+                                     min_children_per_line=2, row_spacing=6, column_spacing=6, homogeneous=True)
+        self.wall_flow.connect("child-activated", self._wall_activated)
+        p.pack_start(self.wall_flow, False, False, 0)
+        self._fill_walls(start)
+        GLib.idle_add(lambda: self.preview_wallpaper() or False)
+        return p
+
+    def _fill_walls(self, folder):
+        for ch in self.wall_flow.get_children():
+            self.wall_flow.remove(ch)
+        try:
+            files = sorted(f for f in os.listdir(folder) if f.lower().endswith(WALL_EXT))
+        except OSError:
+            files = []
+        files = [os.path.join(folder, f) for f in files][:120]
+
+        def add(paths):
+            for path in paths[:6]:
+                try:
+                    pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 160, 100, True)
+                except GLib.Error:
+                    continue
+                img = Gtk.Image.new_from_pixbuf(pix)
+                img.set_tooltip_text(os.path.basename(path))
+                child = Gtk.FlowBoxChild()
+                child.add(img)
+                child.path = path
+                self.wall_flow.add(child)
+                child.show_all()
+                if path == self.wall_path:
+                    self.wall_flow.select_child(child)
+            if paths[6:]:
+                GLib.idle_add(add, paths[6:])
+            return False
+        GLib.idle_add(add, files)
+
+    def _wall_activated(self, _flow, child):
+        self._pick_wall(child.path)
+        self.w_wall_file.set_filename(child.path)
+
+    def _pick_wall(self, path):
+        if path:
+            self.wall_path = path
+            self.preview_wallpaper()
+
+    def preview_wallpaper(self, *_):
+        mode = WALL_MODES[max(0, self.w_wall_mode.get_active())][0]
+        self.wall_preview.update(self.wall_path, mode, self._wall_bg_hex())
+
+    def _wall_bg_hex(self):
+        c = self.w_wall_bg.get_rgba()
+        return "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+
+    def defaults_wallpaper(self):
+        labels = dict(WALL_MODES)
+        cur = WALL_MODES[max(0, self.w_wall_mode.get_active())][0]
+
+        def black():
+            c = Gdk.RGBA()
+            c.parse("#000000")
+            self.w_wall_bg.set_rgba(c)
+            self.preview_wallpaper()
+        return [("Fit", labels[cur], labels["fill"], lambda: self.w_wall_mode.set_active(0)),
+                ("Background colour", self._wall_bg_hex(), "#000000", black)]
+
     def page_keys(self):
         box = Page("Keyboard Shortcuts (Openbox)",
                    "Shortcuts that run a program. Keys use Openbox names: W = Super, "
@@ -1627,6 +1859,14 @@ class App(Gtk.Window):
             except OSError as e:
                 self.status.set_text(f"Couldn't save picom settings: {e}")
                 return
+
+        # ---- wallpaper (feh, saved to ~/.fehbg) ----
+        if {"wall", "wall-mode", "wall-bg"} & ch and now["wall"]:
+            err = set_wallpaper(now["wall"], now["wall-mode"], self._wall_bg_hex())
+            if err:
+                self.status.set_text(f"Couldn't set the wallpaper: {err}")
+                return
+            done.append("wallpaper")
 
         if dock_restart:
             # stop the dock first so it can't write its old values back on exit
