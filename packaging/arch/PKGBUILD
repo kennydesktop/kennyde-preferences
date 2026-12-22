@@ -1,0 +1,29 @@
+# Maintainer: Jeff Peterson (snekiepete)
+pkgname=desktop-preferences
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Desktop Preferences: themes, icons, cursor, fonts, Openbox and picom settings in one place (KennyDE)"
+arch=('any')
+url="https://github.com/snekiepete/desktop-preferences"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-gobject' 'python-cairo' 'gtk3' 'procps-ng')
+optdepends=('xfconf: apply GTK settings live through xfsettingsd'
+            'openbox: window theme, fonts, desktops and shortcuts'
+            'picom: compositor settings'
+            'cairo-dock: Applications Menu font and icon size'
+            'xorg-xrdb: cursor for non-GTK apps')
+makedepends=('git')
+source=("desktop-preferences::git+https://github.com/snekiepete/desktop-preferences.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd desktop-preferences
+  printf "1.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+package() {
+  cd desktop-preferences
+  install -Dm755 desktop-preferences "$pkgdir/usr/bin/desktop-preferences"
+  install -Dm644 desktop-preferences.desktop "$pkgdir/usr/share/applications/desktop-preferences.desktop"
+  install -Dm644 icons/desktop-preferences.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/desktop-preferences.svg"
+}
