@@ -7,6 +7,10 @@ The pages: **Appearance**, **Fonts**, **Desktop** (wallpaper), **Windows** (Open
 user sees the settings they actually have, "Reset to defaults" goes back to KennyDE's look, and
 your own files in `~/.config` are only written when you change something.
 
+**Looks:** the Appearance page starts with the installed looks. Picking one fills in the theme,
+icons, cursor, window theme, glow, dock style, wallpaper and fonts on every page at once; press
+Apply to use it, or fine-tune first. How to make a look: [LOOKS.md](LOOKS.md).
+
 One place for the look of an Openbox desktop: a replacement for LXAppearance and
 ObConf that writes each setting where it actually takes effect.
 

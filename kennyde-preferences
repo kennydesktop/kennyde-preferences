@@ -67,6 +67,10 @@ def system_config(*rel):
 
 KENNYDE_WALLPAPER = "/usr/share/backgrounds/kennyde/kennyde-glow-denim-2560x1600.jpg"
 
+# looks: one choice that sets the whole desktop's appearance (see LOOKS.md)
+LOOK_DIRS = [os.path.join(DATA, "kennyde", "looks"), "/usr/local/share/kennyde/looks", "/usr/share/kennyde/looks"]
+DOCK_THEME = os.path.join(CONFIG, "cairo-dock", "current_theme")
+
 THEME_DIRS = [os.path.join(HOME, ".themes"), os.path.join(DATA, "themes"), "/usr/local/share/themes", "/usr/share/themes"]
 ICON_DIRS = [os.path.join(HOME, ".icons"), os.path.join(DATA, "icons"), "/usr/local/share/icons", "/usr/share/icons"]
 
@@ -719,6 +723,107 @@ class PicomConf:
 
 
 # --------------------------------------------------------------------------
+# looks
+# --------------------------------------------------------------------------
+
+class Look:
+    """A .look file: [Look] Name, Comment, GtkTheme, IconTheme, CursorTheme, CursorSize,
+    OpenboxTheme, Glow, Wallpaper, Font, MonospaceFont, Preview. A folder with the same name
+    next to it can hold preview.png and dock/ (a Cairo-Dock style: style.conf + its images)."""
+
+    def __init__(self, path):
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.optionxform = str
+        cp.read(path, encoding="utf-8")
+        self.v = dict(cp["Look"]) if cp.has_section("Look") else {}
+        self.id = os.path.basename(path)[:-5]
+        self.folder = path[:-5]
+        self.name = self.v.get("Name", self.id)
+
+    def get(self, key, default=""):
+        return self.v.get(key, default).strip()
+
+    @property
+    def preview(self):
+        for p in (self.get("Preview"), os.path.join(self.folder, "preview.png"), self.get("Wallpaper")):
+            if p and os.path.isfile(p):
+                return p
+        return None
+
+    @property
+    def dock_style(self):
+        d = os.path.join(self.folder, "dock")
+        return d if os.path.isfile(os.path.join(d, "style.conf")) else None
+
+
+def load_looks():
+    """id -> Look; your own looks (~/.local/share/kennyde/looks) win over system ones."""
+    found = {}
+    for d in reversed(LOOK_DIRS):
+        for f in sorted(glob.glob(os.path.join(d, "*.look"))):
+            try:
+                lk = Look(f)
+            except (configparser.Error, OSError):
+                continue
+            if lk.v:
+                found[lk.id] = lk
+    return dict(sorted(found.items(), key=lambda kv: kv[1].name.lower()))
+
+
+def with_family(desc, family):
+    """A Pango font description with another family, same size and weight ("Aptos Bold 12" -> "Inter Bold 12")."""
+    d = Pango.FontDescription.from_string(desc or "Sans 10")
+    d.set_family(Pango.FontDescription.from_string(family).get_family() or family)
+    return d.to_string()
+
+
+DOCK_FONT_KEYS = {("Labels", "police"), ("Style", "font"), ("Dialogs", "message police")}
+
+
+def apply_dock_style(style_dir, font=None):
+    """Merge a look's Cairo-Dock style (style.conf: [group] key=value, e.g. Background, Indicators,
+    Labels, Style, Dialogs) into the dock's cairo-dock.conf, and copy its images into the theme.
+    Only keys named in style.conf change; launchers and applets are left alone. The dock must be
+    stopped (it writes its config on exit). Returns True if anything changed."""
+    conf = os.path.join(DOCK_THEME, "cairo-dock.conf")
+    if not os.path.isfile(conf):
+        return False
+    want, group = {}, None
+    for line in open(os.path.join(style_dir, "style.conf"), encoding="utf-8"):
+        line = line.rstrip("\n")
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1]
+        elif group and "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            want[(group, k)] = v
+    lines, group, changed = open(conf, encoding="utf-8").read().split("\n"), None, False
+    for i, line in enumerate(lines):
+        if line.startswith("[") and line.endswith("]"):
+            group = line[1:-1]
+            continue
+        if "=" not in line or line.lstrip().startswith("#"):
+            continue
+        k, old = line.split("=", 1)
+        new = want.get((group, k))
+        if (group, k) in DOCK_FONT_KEYS and font:
+            new = with_family(new or old, font)
+        if new is not None and new != old:
+            lines[i] = f"{k}={new}"; changed = True
+    if changed:
+        shutil.copy2(conf, conf + ".bak")
+        open(conf, "w", encoding="utf-8").write("\n".join(lines))
+    for f in os.listdir(style_dir):            # its images (and an images/ folder) go into the theme
+        src, dst = os.path.join(style_dir, f), os.path.join(DOCK_THEME, f)
+        if f == "style.conf":
+            continue
+        if os.path.isdir(src):
+            shutil.copytree(src, dst, dirs_exist_ok=True); changed = True
+        elif os.path.isfile(src):
+            shutil.copy2(src, dst); changed = True
+    return changed
+
+
+# --------------------------------------------------------------------------
 # font helpers
 # --------------------------------------------------------------------------
 
@@ -1176,7 +1281,7 @@ class Page(Gtk.Box):
         head.pack_start(h, True, True, 0)
         if reset:
             rb = Gtk.Button(label="Reset to defaults", valign=Gtk.Align.CENTER)
-            rb.set_tooltip_text("Fill in Arch's stock settings for this page. Nothing is saved until you press Apply.")
+            rb.set_tooltip_text("Fill in the default settings for this page (KennyDE's, when KennyDE is installed). Nothing is saved until you press Apply.")
             rb.connect("clicked", lambda *_: reset())
             head.pack_end(rb, False, False, 0)
         self.pack_start(head, False, False, 0)
@@ -1201,6 +1306,11 @@ class Page(Gtk.Box):
             h = Gtk.Label(label=hint, xalign=0, wrap=True)
             h.get_style_context().add_class("dim-label")
             self.grid.attach(h, 1, self.row, 1, 1)
+        self.row += 1
+
+    def wide(self, widget):
+        widget.set_hexpand(True)
+        self.grid.attach(widget, 0, self.row, 2, 1)
         self.row += 1
 
     def section(self, text):
@@ -1269,6 +1379,7 @@ class App(Gtk.Window):
             "rgba": self.w_rgba.get_active_text(), "menu_icons": int(self.w_menu_icons.get_value()),
             "menu_font": self.w_menu_font.get_font() if self.w_menu_font else None,
             "keys": [(r[0], r[1]) for r in self.keystore],
+            "dock": self.w_dock.get_active_text() if self.w_dock else None,
         }
         for key, val in self.compositor_values().items():
             v["pc:" + key] = round(val, 2) if isinstance(val, float) else val
@@ -1292,9 +1403,46 @@ class App(Gtk.Window):
 
     # ---- pages ----------------------------------------------------------
     def page_appearance(self):
-        p = Page("Appearance", "Themes for applications (GTK 2 and 3), icons and the mouse pointer.",
+        p = Page("Appearance", "Pick a look to change the whole desktop at once, then fine-tune any part below.",
                  [GTK3_INI, GTK2_RC, "xfconf: xsettings", CURSOR_DEFAULT, XRESOURCES, XPROFILE],
                  reset=lambda: self.reset_page("Appearance", self.defaults_appearance()))
+        self.looks = load_looks()
+        self.look_cards = {}
+        if self.looks:
+            p.section("Look")
+            flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.SINGLE, homogeneous=True,
+                               max_children_per_line=3, min_children_per_line=1,
+                               column_spacing=12, row_spacing=12)
+            current = next((lk.id for lk in self.looks.values()
+                            if lk.get("GtkTheme") == self.xs.get("/Net/ThemeName", "")
+                            and lk.get("IconTheme") == self.xs.get("/Net/IconThemeName", "")), None)
+            for lk in self.looks.values():
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
+                img = Gtk.Image()
+                if lk.preview:
+                    try:
+                        img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(lk.preview, 200, 125, True))
+                    except GLib.Error:
+                        pass
+                card.pack_start(img, False, False, 0)
+                name = Gtk.Label(xalign=0.5)
+                name.set_markup(f"<b>{GLib.markup_escape_text(lk.name)}</b>"
+                                + (" <small>(in use)</small>" if lk.id == current else ""))
+                card.pack_start(name, False, False, 0)
+                if lk.get("Comment"):
+                    c = Gtk.Label(label=lk.get("Comment"), wrap=True, max_width_chars=28, justify=Gtk.Justification.CENTER)
+                    c.get_style_context().add_class("dim-label")
+                    card.pack_start(c, False, False, 0)
+                child = Gtk.FlowBoxChild()
+                child.add(card)
+                child.look_id = lk.id
+                flow.add(child)
+                self.look_cards[lk.id] = child
+                if lk.id == current:
+                    flow.select_child(child)
+            flow.connect("child-activated", lambda _f, ch: self.choose_look(self.looks[ch.look_id]))
+            p.wide(flow)
+            p.section("Customize")
         self.w_gtk = combo(gtk_themes(), self.xs.get("/Net/ThemeName", ""))
         self.w_icons = combo(icon_themes(), self.xs.get("/Net/IconThemeName", ""))
         self.w_cursor = combo(cursor_themes(), self.xs.get("/Gtk/CursorThemeName", ""))
@@ -1304,6 +1452,11 @@ class App(Gtk.Window):
         p.add("Icon theme", self.w_icons)
         p.add("Cursor theme", self.w_cursor)
         p.add("Cursor size", self.w_csize, "Some applications pick up a new cursor only after you log in again.")
+        styles = [lk.name for lk in self.looks.values() if lk.dock_style] if self.looks else []
+        self.w_dock = None
+        if styles and os.path.isfile(os.path.join(DOCK_THEME, "cairo-dock.conf")):
+            self.w_dock = combo(["Keep current"] + styles, "Keep current")
+            p.add("Dock style", self.w_dock, "Colours, frame and indicators of the dock; its launchers stay as they are.")
         if not self.xs.xfconf:
             p.add("", Gtk.Label(label="xfconf not found: settings go to settings.ini only.", xalign=0))
 
@@ -1346,6 +1499,31 @@ class App(Gtk.Window):
         self.w_csize.connect("value-changed", self.preview_cursor)
         self.preview_icons()
         return p
+
+    def choose_look(self, lk):
+        """Fill in every page's controls from a look. Nothing is saved until Apply."""
+        g = lk.get
+        if g("GtkTheme"): set_combo(self.w_gtk, g("GtkTheme"))
+        if g("IconTheme"): set_combo(self.w_icons, g("IconTheme"))
+        if g("CursorTheme"): set_combo(self.w_cursor, g("CursorTheme"))
+        if g("CursorSize").isdigit(): self.w_csize.set_value(int(g("CursorSize")))
+        if g("Font"):
+            self.w_font.set_font(g("Font"))
+            if self.w_menu_font:
+                self.w_menu_font.set_font(with_family(self.w_menu_font.get_font(), g("Font")))
+            for fb in getattr(self, "w_obfonts", {}).values():
+                fb.set_font(with_family(fb.get_font(), g("Font")))
+        if g("MonospaceFont"): self.w_mono.set_font(g("MonospaceFont"))
+        if g("OpenboxTheme") and self.w_obtheme is not None: set_combo(self.w_obtheme, g("OpenboxTheme"))
+        if g("Glow"): self.w_glow.set_active(g("Glow").lower() in ("1", "true", "yes", "on"))
+        if g("Wallpaper") and os.path.isfile(g("Wallpaper")): self._pick_wall(g("Wallpaper"))
+        if self.w_dock is not None and lk.dock_style: set_combo(self.w_dock, lk.name)
+        for f in (self.preview_gtk, self.preview_icons, self.preview_cursor, self.preview_fonts, self.preview_windows):
+            try:
+                f()
+            except Exception:
+                pass
+        self.status.set_text(f"Look \u201c{lk.name}\u201d filled in on every page. Press Apply to use it.")
 
     # ---- live previews --------------------------------------------------
     def preview_fonts(self, *_):
@@ -1944,11 +2122,19 @@ class App(Gtk.Window):
                 return
             done.append("wallpaper")
 
+        self.pending_dock_style = None
+        if "dock" in ch and now["dock"] and now["dock"] != "Keep current":
+            lk = next((l for l in self.looks.values() if l.name == now["dock"] and l.dock_style), None)
+            if lk:
+                self.pending_dock_style = (lk.dock_style, now.get("font"))
+                dock_restart = True
+                done.append("dock style")
         if dock_restart:
             # stop the dock first so it can't write its old values back on exit
             subprocess.run(["pkill", "-x", "cairo-dock"])
             GLib.timeout_add(1000, self._restart_dock)
-            done.append("Applications Menu")
+            if "dock style" not in done:
+                done.append("Applications Menu")
         self.initial = now
         msg = "Applied: " + ", ".join(done) + "." if done else "Nothing to apply."
         if cursor_relogin:
@@ -1957,6 +2143,12 @@ class App(Gtk.Window):
 
     def _restart_dock(self):
         self.gm.save()
+        if getattr(self, "pending_dock_style", None):
+            try:
+                apply_dock_style(*self.pending_dock_style)
+            except OSError as e:
+                self.status.set_text(f"Couldn't change the dock style: {e}")
+            self.pending_dock_style = None
         if shutil.which("cairo-dock"):
             subprocess.Popen(["cairo-dock", "-o"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
