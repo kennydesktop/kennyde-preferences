@@ -33,7 +33,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gtk, Gdk, GdkPixbuf, Pango, PangoCairo, GLib  # noqa: E402
+from gi.repository import Gtk, Gdk, GdkPixbuf, Pango, PangoCairo, GLib, GObject  # noqa: E402
 
 APP_NAME = "KennyDE Preferences"
 HOME = os.path.expanduser("~")
@@ -53,6 +53,19 @@ WALL_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".svg")
 # feh's modes: (feh option, label)
 WALL_MODES = [("fill", "Fill the screen (crop the edges)"), ("max", "Fit inside the screen"),
               ("center", "Centre at actual size"), ("scale", "Stretch to the screen"), ("tile", "Tile")]
+
+# system-wide defaults: KennyDE's (/etc/xdg/kennyde) come first, then the stock ones (/etc/xdg)
+XDG_DIRS = [d for d in os.environ.get("XDG_CONFIG_DIRS", "/etc/xdg").split(":") if d]
+if os.path.isdir("/etc/xdg/kennyde") and "/etc/xdg/kennyde" not in XDG_DIRS:
+    XDG_DIRS.insert(0, "/etc/xdg/kennyde")
+
+
+def system_config(*rel):
+    """The first system-wide copy of a config file (KennyDE's default before the stock one), or None."""
+    return next((os.path.join(d, *rel) for d in XDG_DIRS if os.path.isfile(os.path.join(d, *rel))), None)
+
+
+KENNYDE_WALLPAPER = "/usr/share/backgrounds/kennyde/kennyde-glow-denim-2560x1600.jpg"
 
 THEME_DIRS = [os.path.join(HOME, ".themes"), os.path.join(DATA, "themes"), "/usr/local/share/themes", "/usr/share/themes"]
 ICON_DIRS = [os.path.join(HOME, ".icons"), os.path.join(DATA, "icons"), "/usr/local/share/icons", "/usr/share/icons"]
@@ -234,13 +247,23 @@ OB_FONT_PLACES = [
 ]
 
 
+
+# also shown on the Fonts page, linked to the same setting
+OB_MENU_FONTS = [
+    ("MenuItem", "Desktop menu font"),
+    ("MenuHeader", "Desktop menu titles"),
+]
+
+
 class OpenboxRC:
     def __init__(self, path=OB_RC):
         self.path = path
         self.tree = None
         self.prolog = '<?xml version="1.0" encoding="UTF-8"?>\n'
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8") as fh:
+        # no rc.xml of your own yet: read the default you're using (KennyDE's), write yours on Apply
+        src = path if os.path.isfile(path) else (system_config("openbox", "rc.xml") if path == OB_RC else None)
+        if src:
+            with open(src, encoding="utf-8") as fh:
                 text = fh.read()
             i = text.find("<openbox_config")
             if i > 0:
@@ -350,7 +373,9 @@ class OpenboxRC:
                 ET.SubElement(a, q("command")).text = cmd
 
     def save(self):
-        shutil.copy2(self.path, self.path + ".bak")
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        if os.path.isfile(self.path):
+            shutil.copy2(self.path, self.path + ".bak")
         ET.indent(self.tree, space="  ")
         body = ET.tostring(self.root, encoding="unicode")
         with open(self.path, "w", encoding="utf-8") as fh:
@@ -465,7 +490,8 @@ def apply_x_cursor(theme, size):
 # --------------------------------------------------------------------------
 
 PICOM_PATHS = [os.path.join(CONFIG, "picom", "picom.conf"), os.path.join(CONFIG, "picom.conf")]
-PICOM_SYSTEM = ["/etc/xdg/picom.conf", "/usr/share/doc/picom/picom.conf.example"]
+PICOM_SYSTEM = [p for d in XDG_DIRS for p in (os.path.join(d, "picom", "picom.conf"), os.path.join(d, "picom.conf"))] \
+    + ["/usr/share/doc/picom/picom.conf.example"]
 
 # key -> (kind, default) ; kind: bool, float, int, str
 PICOM_KEYS = {
@@ -504,8 +530,8 @@ class PicomConf:
         src = self.path if os.path.isfile(self.path) else \
             next((p for p in PICOM_SYSTEM if os.path.isfile(p)), None)
         if src:
-            # no personal config yet: start from the system example, so its documented
-            # options are kept; nothing is written until Apply
+            # no personal config yet: start from the system default (KennyDE's, else picom's
+            # example), so its settings and comments are kept; nothing is written until Apply
             with open(src, encoding="utf-8", errors="replace") as fh:
                 self.lines = fh.read().split("\n")
         self.installed = shutil.which("picom") is not None
@@ -975,9 +1001,36 @@ def set_combo(c, text):
 # Arch's stock settings, used by "Reset to defaults". Openbox and picom values come from their
 # system-wide example configs when those exist.
 STOCK_GTK = {"gtk": "Adwaita", "icons": "Adwaita", "cursor": "Adwaita", "csize": 24}
+# KennyDE's look, when its defaults are installed (read from its xsettings defaults)
+def _kennyde_xsettings():
+    p = "/etc/xdg/kennyde/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+    try:
+        root = ET.parse(p).getroot()
+    except (OSError, ET.ParseError):
+        return {}
+    out = {}
+
+    def walk(el, prefix):
+        for c in el.findall("property"):
+            name = prefix + "/" + c.get("name")
+            if c.get("value") is not None:
+                out[name] = c.get("value")
+            walk(c, name)
+    walk(root, "")
+    return out
+
+
+_KX = _kennyde_xsettings()
+if _KX:
+    STOCK_GTK = {"gtk": _KX.get("/Net/ThemeName", "Adwaita"), "icons": _KX.get("/Net/IconThemeName", "Adwaita"),
+                 "cursor": _KX.get("/Gtk/CursorThemeName", "Adwaita"),
+                 "csize": int(_KX.get("/Gtk/CursorThemeSize", 24))}
 STOCK_FONTS = {"font": "Sans 10", "mono": "Monospace 10", "aa": True, "hint": "hintslight",
                "rgba": "none", "menu_icons": 16, "menu_font": "Sans 10"}
-OB_SYSTEM_RC = "/etc/xdg/openbox/rc.xml"
+if _KX:
+    STOCK_FONTS.update(font=_KX.get("/Gtk/FontName", "Sans 10"), mono=_KX.get("/Gtk/MonospaceFontName", "Monospace 10"),
+                       menu_font=_KX.get("/Gtk/FontName", "Sans 10"))
+OB_SYSTEM_RC = system_config("openbox", "rc.xml") or "/etc/xdg/openbox/rc.xml"
 
 
 def stock_openbox():
@@ -1001,7 +1054,8 @@ def read_fehbg():
     try:
         text = open(FEHBG, encoding="utf-8").read()
     except OSError:
-        return img, mode, bg
+        # no wallpaper of your own yet: KennyDE shows its default
+        return (KENNYDE_WALLPAPER if os.path.isfile(KENNYDE_WALLPAPER) else None), mode, bg
     import shlex
     for line in text.splitlines():
         line = line.strip()
@@ -1170,12 +1224,17 @@ class App(Gtk.Window):
         side = Gtk.StackSidebar(stack=stack)
         side.set_size_request(190, -1)
 
-        stack.add_titled(self._scroll(self.page_appearance()), "appearance", "Appearance (GTK)")
-        stack.add_titled(self._scroll(self.page_fonts()), "fonts", "Fonts (GTK, Dock Menu)")
-        stack.add_titled(self._scroll(self.page_openbox()), "openbox", "Window Manager (Openbox)")
-        stack.add_titled(self.page_keys(), "keys", "Keyboard Shortcuts (Openbox)")
-        stack.add_titled(self._scroll(self.page_compositor()), "compositor", "Compositor (picom)")
-        stack.add_titled(self._scroll(self.page_wallpaper()), "wallpaper", "Wallpaper (feh)")
+        # pages are built in this order (Windows links its fonts to the ones on Fonts)
+        appearance = self._scroll(self.page_appearance())
+        fonts = self._scroll(self.page_fonts())
+        windows = self._scroll(self.page_openbox())
+        keys = self.page_keys()
+        effects = self._scroll(self.page_compositor())
+        desktop = self._scroll(self.page_wallpaper())
+        for widget, name, title in [(appearance, "appearance", "Appearance"), (fonts, "fonts", "Fonts"),
+                                    (desktop, "desktop", "Desktop"), (windows, "windows", "Windows"),
+                                    (effects, "effects", "Effects"), (keys, "keyboard", "Keyboard")]:
+            stack.add_titled(widget, name, title)
 
         body = Gtk.Box()
         body.pack_start(side, False, False, 0)
@@ -1233,9 +1292,9 @@ class App(Gtk.Window):
 
     # ---- pages ----------------------------------------------------------
     def page_appearance(self):
-        p = Page("Appearance (GTK)", "Themes for applications (GTK 2 and 3), icons and the mouse pointer.",
+        p = Page("Appearance", "Themes for applications (GTK 2 and 3), icons and the mouse pointer.",
                  [GTK3_INI, GTK2_RC, "xfconf: xsettings", CURSOR_DEFAULT, XRESOURCES, XPROFILE],
-                 reset=lambda: self.reset_page("Appearance (GTK)", self.defaults_appearance()))
+                 reset=lambda: self.reset_page("Appearance", self.defaults_appearance()))
         self.w_gtk = combo(gtk_themes(), self.xs.get("/Net/ThemeName", ""))
         self.w_icons = combo(icon_themes(), self.xs.get("/Net/IconThemeName", ""))
         self.w_cursor = combo(cursor_themes(), self.xs.get("/Gtk/CursorThemeName", ""))
@@ -1329,9 +1388,9 @@ class App(Gtk.Window):
         st.set_property("gtk-cursor-theme-size", int(self.w_csize.get_value()))
 
     def page_fonts(self):
-        p = Page("Fonts (GTK, Dock Menu)", "Fonts and text smoothing for applications, and the Cairo-Dock Applications Menu font.",
-                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", GMENU_CONF],
-                 reset=lambda: self.reset_page("Fonts (GTK, Dock Menu)", self.defaults_fonts()))
+        p = Page("Fonts", "Fonts and text smoothing for applications, and the fonts of the Cairo-Dock and desktop menus.",
+                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", GMENU_CONF] + ([OB_RC] if self.ob.present else []),
+                 reset=lambda: self.reset_page("Fonts", self.defaults_fonts()))
         self.w_font = Gtk.FontButton(font=self.xs.get("/Gtk/FontName", "Sans 10"))
         self.w_mono = Gtk.FontButton(font=self.xs.get("/Gtk/MonospaceFontName", "Monospace 10"))
         p.add("Interface font", self.w_font)
@@ -1366,11 +1425,18 @@ class App(Gtk.Window):
             p.add("Menu font", self.w_menu_font, "The Applications Menu restarts the dock to apply this.")
         else:
             self.w_menu_font = None
+
+        self.w_obmenu_fonts = {}
+        if self.ob.present:
+            p.section("Desktop menu (Openbox)")
+            for place, label in OB_MENU_FONTS:
+                self.w_obmenu_fonts[place] = Gtk.FontButton()   # linked up in page_openbox
+                p.add(label, self.w_obmenu_fonts[place])
         return p
 
     def page_openbox(self):
-        p = Page("Window Manager (Openbox)", "Window borders and title bars, window fonts, the desktop menu and desktops.",
-                 [OB_RC], reset=(lambda: self.reset_page("Window Manager (Openbox)", self.defaults_openbox()))
+        p = Page("Windows", "Window borders and title bars, window fonts, the desktop menu and desktops.",
+                 [OB_RC], reset=(lambda: self.reset_page("Windows", self.defaults_openbox()))
                  if self.ob.present else None)
         if not self.ob.present:
             p.add("", Gtk.Label(label=f"No Openbox config found at {OB_RC}.", xalign=0))
@@ -1389,6 +1455,11 @@ class App(Gtk.Window):
             fb = Gtk.FontButton(font=ob_to_pango(self.ob.font(place) or self.ob.font("ActiveWindow")))
             fb.connect("font-set", self.preview_windows)
             self.w_obfonts[place] = fb
+            twin = self.w_obmenu_fonts.get(place)
+            if twin is not None:
+                fb.bind_property("font", twin, "font",
+                                 GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+                twin.connect("font-set", self.preview_windows)
             p.add(label, fb)
         self.w_obtheme.connect("changed", self.preview_windows)
         GLib.idle_add(lambda: self.preview_windows() or False)
@@ -1399,8 +1470,8 @@ class App(Gtk.Window):
         return p
 
     def page_compositor(self):
-        p = Page("Compositor (picom)", "Shadows and glow, fading, transparency, rounded corners and blur.",
-                 [self.pc.path], reset=lambda: self.reset_page("Compositor (picom)", self.defaults_compositor()))
+        p = Page("Effects", "Shadows and glow, fading, transparency, rounded corners and blur.",
+                 [self.pc.path], reset=lambda: self.reset_page("Effects", self.defaults_compositor()))
         pc = self.pc
         self.w_pc = {}
         sc = next((v.strip('"\'') for _, k, v in pc._top_level() if k == "shadow-color"), "#000000")
@@ -1508,8 +1579,8 @@ class App(Gtk.Window):
         self.comp_preview.update(v)
 
     def page_wallpaper(self):
-        p = Page("Wallpaper (feh)", "The desktop background: pick an image and how it fits the screen.", [FEHBG],
-                 reset=lambda: self.reset_page("Wallpaper (feh)", self.defaults_wallpaper()))
+        p = Page("Desktop", "The desktop background: pick an image and how it fits the screen.", [FEHBG],
+                 reset=lambda: self.reset_page("Desktop", self.defaults_wallpaper()))
         img, mode, bg = read_fehbg()
         self.wall_path = img
         if not shutil.which("feh"):
@@ -1618,10 +1689,10 @@ class App(Gtk.Window):
                 ("Background colour", self._wall_bg_hex(), "#000000", black)]
 
     def page_keys(self):
-        box = Page("Keyboard Shortcuts (Openbox)",
+        box = Page("Keyboard",
                    "Shortcuts that run a program. Keys use Openbox names: W = Super, "
                    "C = Ctrl, A = Alt, S = Shift, e.g. W-S-s or C-A-t.", [OB_RC],
-                   reset=(lambda: self.reset_page("Keyboard Shortcuts (Openbox)", self.defaults_keys()))
+                   reset=(lambda: self.reset_page("Keyboard", self.defaults_keys()))
                    if self.ob.present else None)
         self.keystore = Gtk.ListStore(str, str)
         if self.ob.present:
@@ -1697,6 +1768,11 @@ class App(Gtk.Window):
         ]
         if self.w_menu_font:
             items.append(self._font_item("Menu font", self.w_menu_font, d["menu_font"]))
+        if self.w_obmenu_fonts:
+            stock = stock_openbox()["fonts"]
+            for place, label in OB_MENU_FONTS:
+                if place in stock:
+                    items.append(self._font_item(label, self.w_obfonts[place], stock[place], self.preview_windows))
         return items
 
     def defaults_openbox(self):
