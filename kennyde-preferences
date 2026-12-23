@@ -33,7 +33,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gtk, Gdk, GdkPixbuf, Pango, PangoCairo, GLib, GObject  # noqa: E402
+from gi.repository import Gtk, Gdk, GdkPixbuf, Pango, PangoCairo, GLib, GObject, Gio  # noqa: E402
 
 APP_NAME = "KennyDE Preferences"
 HOME = os.path.expanduser("~")
@@ -836,6 +836,90 @@ def autostart_add(label, command):
 
 
 # --------------------------------------------------------------------------
+# default applications (freedesktop mime-apps: ~/.config/mimeapps.list)
+# --------------------------------------------------------------------------
+
+# (row, the file type that decides the list and the current choice, every type it sets)
+DEFAULT_APPS = [
+    ("Web browser", "x-scheme-handler/https",
+     ["x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"]),
+    ("Email", "x-scheme-handler/mailto", ["x-scheme-handler/mailto", "message/rfc822"]),
+    ("File manager", "inode/directory", ["inode/directory"]),
+    ("Text editor", "text/plain",
+     ["text/plain", "text/x-log", "text/markdown", "text/x-shellscript", "application/x-shellscript",
+      "text/x-python", "text/x-csrc", "text/x-chdr", "application/json", "application/xml", "text/xml"]),
+    ("Images", "image/png",
+     ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff", "image/svg+xml",
+      "image/x-icon", "image/avif", "image/heif"]),
+    ("PDF", "application/pdf", ["application/pdf"]),
+    ("Video", "video/mp4",
+     ["video/mp4", "video/x-matroska", "video/webm", "video/x-msvideo", "video/quicktime", "video/mpeg",
+      "video/ogg", "video/x-flv", "video/3gpp"]),
+    ("Music", "audio/mpeg",
+     ["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-vorbis+ogg", "audio/x-wav", "audio/wav", "audio/mp4",
+      "audio/aac", "audio/x-opus+ogg", "audio/opus", "audio/x-m4a"]),
+    ("Archives", "application/zip",
+     ["application/zip", "application/x-tar", "application/gzip", "application/x-compressed-tar",
+      "application/x-7z-compressed", "application/vnd.rar", "application/x-rar",
+      "application/x-xz-compressed-tar", "application/x-bzip2-compressed-tar", "application/zstd",
+      "application/x-zstd-compressed-tar", "application/x-xz", "application/x-bzip2"]),
+]
+TERMINALS_USER = os.path.join(CONFIG, "xdg-terminals.list")
+
+
+def apps_for(mime):
+    """[(desktop id, name)] of installed apps that open this type, sorted by name."""
+    seen, out = set(), []
+    # the mime cache, plus a direct look at each app's MimeType (in case the cache is stale)
+    direct = [a for a in Gio.AppInfo.get_all()
+              if hasattr(a, "get_supported_types") and mime in (a.get_supported_types() or [])]
+    for a in list(Gio.AppInfo.get_all_for_type(mime)) + direct:
+        if a.get_id() and a.get_id() not in seen and a.should_show():
+            seen.add(a.get_id()); out.append((a.get_id(), a.get_display_name()))
+    return sorted(out, key=lambda x: x[1].lower())
+
+
+def default_for(mime):
+    a = Gio.AppInfo.get_default_for_type(mime, False)
+    return a.get_id() if a else None
+
+
+def terminals():
+    out = []
+    for a in Gio.AppInfo.get_all():
+        cats = (a.get_categories() or "") if hasattr(a, "get_categories") else ""
+        if "TerminalEmulator" in cats.split(";") and a.get_id():
+            out.append((a.get_id(), a.get_display_name()))
+    return sorted(set(out), key=lambda x: x[1].lower())
+
+
+def current_terminal():
+    """First entry of your xdg-terminals.list, else the system's (KennyDE's) one."""
+    for p in [TERMINALS_USER] + [os.path.join(d, "xdg-terminals.list") for d in XDG_DIRS]:
+        try:
+            for line in open(p, encoding="utf-8"):
+                t = line.strip()
+                if t and not t.startswith("#"):
+                    return t
+        except OSError:
+            pass
+    return None
+
+
+def set_terminal(desktop_id):
+    """Put this terminal first in your xdg-terminals.list (used by xdg-terminal-exec)."""
+    rest = []
+    try:
+        rest = [l.strip() for l in open(TERMINALS_USER, encoding="utf-8")
+                if l.strip() and not l.strip().startswith("#") and l.strip() != desktop_id]
+    except OSError:
+        pass
+    os.makedirs(CONFIG, exist_ok=True)
+    with open(TERMINALS_USER, "w", encoding="utf-8") as fh:
+        fh.write("\n".join([desktop_id] + rest) + "\n")
+
+
+# --------------------------------------------------------------------------
 # looks
 # --------------------------------------------------------------------------
 
@@ -1455,10 +1539,11 @@ class App(Gtk.Window):
         effects = self._scroll(self.page_compositor())
         desktop = self._scroll(self.page_wallpaper())
         startup = self.page_startup()
+        defapps = self._scroll(self.page_defapps())
         for widget, name, title in [(appearance, "appearance", "Appearance"), (fonts, "fonts", "Fonts"),
                                     (desktop, "desktop", "Desktop"), (windows, "windows", "Windows"),
                                     (effects, "effects", "Effects"), (keys, "keyboard", "Keyboard"),
-                                    (startup, "startup", "Startup")]:
+                                    (startup, "startup", "Startup"), (defapps, "defapps", "Default Apps")]:
             stack.add_titled(widget, name, title)
 
         body = Gtk.Box()
@@ -1498,6 +1583,7 @@ class App(Gtk.Window):
             "autostart": tuple(sorted((n, sw.get_active()) for n, sw in self.as_switches.items())),
             "autostart-add": tuple(self.as_added),
             "autostart-remove": tuple(sorted(self.as_removed)),
+            "defapps": tuple((row, c.get_active_id()) for row, c in self.w_defapps.items()),
         }
         for key, val in self.compositor_values().items():
             v["pc:" + key] = round(val, 2) if isinstance(val, float) else val
@@ -2019,6 +2105,35 @@ class App(Gtk.Window):
             box.set_sensitive(False)
         return box
 
+    def page_defapps(self):
+        p = Page("Default Apps", "Which app opens web links, email, folders and each kind of file. "
+                 "Each row covers every file type of its kind (all image formats, all video formats...).",
+                 [os.path.join(CONFIG, "mimeapps.list"), TERMINALS_USER])
+        self.w_defapps = {}
+
+        def row(label, items, current):
+            c = Gtk.ComboBoxText()
+            if items and not current:
+                c.append("", "(not set)"); current = ""
+            for app_id, name in items:
+                c.append(app_id, name)
+            if current and not any(i == current for i, _ in items):
+                c.append(current, current.removesuffix(".desktop"))
+            if current is not None:
+                c.set_active_id(current)
+            if not items and not current:
+                c.append("", "(no app installed for this)"); c.set_active_id(""); c.set_sensitive(False)
+            p.add(label, c)
+            self.w_defapps[label] = c
+
+        for label, key, _ in DEFAULT_APPS:
+            row(label, apps_for(key), default_for(key))
+            if label == "File manager":
+                row("Terminal", terminals(), current_terminal())
+        p.add("", Gtk.Label(label="Apps you pick with \u201cOpen With\u201d in the file manager are kept too.",
+                            xalign=0, wrap=True))
+        return p
+
     def page_startup(self):
         box = Page("Startup", "Programs that start when you log in. Switch one off to stop it starting; "
                    "KennyDE's own pieces ask first.", [AUTOSTART_USER])
@@ -2331,6 +2446,24 @@ class App(Gtk.Window):
                 done.append("compositor (" + self.pc.reload_or_start() + ")")
             except OSError as e:
                 self.status.set_text(f"Couldn't save picom settings: {e}")
+                return
+
+        # ---- default apps (~/.config/mimeapps.list, xdg-terminals.list) ----
+        if "defapps" in ch:
+            before = dict(self.initial.get("defapps", ()))
+            try:
+                for label, app_id in now["defapps"]:
+                    if not app_id or before.get(label) == app_id:
+                        continue
+                    if label == "Terminal":
+                        set_terminal(app_id); continue
+                    info = Gio.DesktopAppInfo.new(app_id)
+                    mimes = next(m for l, _, m in DEFAULT_APPS if l == label)
+                    for m in mimes:
+                        info.set_as_default_for_type(m)
+                done.append("default apps")
+            except (GLib.Error, TypeError, StopIteration) as e:
+                self.status.set_text(f"Couldn't save the default apps: {e}")
                 return
 
         # ---- startup (~/.config/autostart) ----
