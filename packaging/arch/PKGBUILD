@@ -1,6 +1,6 @@
 # Maintainer: Jeff Peterson (snekiepete)
 pkgname=kennyde-preferences
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="KennyDE Preferences: the KennyDE control center (themes, icons, cursor, fonts, Openbox, picom)"
 arch=('any')
@@ -21,7 +21,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd kennyde-preferences
-  printf "1.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  printf "1.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 package() {

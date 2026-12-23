@@ -975,6 +975,58 @@ def minutes_label(m):
 
 
 # --------------------------------------------------------------------------
+# about
+# --------------------------------------------------------------------------
+
+KENNYDE_URL = "https://github.com/kennydesktop"
+KENNYDE_PACKAGES = ["kennyde", "kennyde-preferences", "kennyde-artwork", "kenny-glow-theme",
+                    "cairo-tray", "kennyde-rog", "touchpad-tray"]
+
+
+def package_versions(names):
+    """{name: version} for the installed ones (pacman), else {}."""
+    if not shutil.which("pacman"):
+        return {}
+    r = subprocess.run(["pacman", "-Q"] + names, capture_output=True, text=True)
+    return dict(line.split(None, 1) for line in r.stdout.splitlines() if " " in line)
+
+
+def system_facts():
+    """[(label, value)] about this computer, for the About page and bug reports."""
+    facts = []
+    try:
+        osr = dict(l.rstrip().split("=", 1) for l in open("/etc/os-release") if "=" in l)
+        facts.append(("Operating system", osr.get("PRETTY_NAME", osr.get("NAME", "")).strip('"')))
+    except OSError:
+        pass
+    facts.append(("Kernel", os.uname().release))
+    try:
+        for l in open("/proc/cpuinfo"):
+            if l.startswith("model name"):
+                facts.append(("Processor", " ".join(l.split(":", 1)[1].split()))); break
+    except OSError:
+        pass
+    try:
+        kb = int(next(l for l in open("/proc/meminfo") if l.startswith("MemTotal")).split()[1])
+        facts.append(("Memory", f"{kb / 1048576:.0f} GB"))
+    except (OSError, StopIteration, ValueError):
+        pass
+    if shutil.which("lspci"):
+        r = subprocess.run(["lspci"], capture_output=True, text=True)
+        gpus = [l.split(": ", 1)[1] for l in r.stdout.splitlines()
+                if any(t in l for t in ("VGA compatible", "3D controller", "Display controller"))]
+        for g in gpus:
+            g = re.sub(r"\s*\(rev \w+\)$", "", g)
+            g = re.sub(r"^(\w+) Corporation ", r"\1 ", g)
+            facts.append(("Graphics", g))
+    scr = Gdk.Screen.get_default()
+    if scr:
+        facts.append(("Session", f"{os.environ.get('XDG_SESSION_TYPE', 'x11').upper()}, "
+                                 f"{os.environ.get('XDG_CURRENT_DESKTOP', 'KennyDE')}"))
+    return facts
+
+
+# --------------------------------------------------------------------------
 # looks
 # --------------------------------------------------------------------------
 
@@ -1596,11 +1648,12 @@ class App(Gtk.Window):
         startup = self.page_startup()
         defapps = self._scroll(self.page_defapps())
         power = self._scroll(self.page_power())
+        about = self._scroll(self.page_about())
         for widget, name, title in [(appearance, "appearance", "Appearance"), (fonts, "fonts", "Fonts"),
                                     (desktop, "desktop", "Desktop"), (windows, "windows", "Windows"),
                                     (effects, "effects", "Effects"), (keys, "keyboard", "Keyboard"),
                                     (startup, "startup", "Startup"), (defapps, "defapps", "Default Apps"),
-                                    (power, "power", "Power")]:
+                                    (power, "power", "Power"), (about, "about", "About")]:
             stack.add_titled(widget, name, title)
 
         body = Gtk.Box()
@@ -1651,9 +1704,10 @@ class App(Gtk.Window):
         v["wall-bg"] = self.w_wall_bg.get_rgba().to_string()
         v["glow"] = self.w_glow.get_active()
         v["glow-strength"] = round(self.w_glow_strength.get_value(), 2)
+        if self.ob.present:
+            v["desktops"] = int(self.w_desktops.get_value())
         if self.ob.present and self.w_obtheme is not None:
             v["obtheme"] = self.w_obtheme.get_active_text()
-            v["desktops"] = int(self.w_desktops.get_value())
             for place, fb in self.w_obfonts.items():
                 v["ob:" + place] = fb.get_font()
         return v
@@ -1876,7 +1930,7 @@ class App(Gtk.Window):
         return p
 
     def page_openbox(self):
-        p = Page("Windows", "Window borders and title bars, window fonts, the desktop menu and desktops.",
+        p = Page("Windows", "Window borders and title bars, window fonts and the desktop menu.",
                  [OB_RC], reset=(lambda: self.reset_page("Windows", self.defaults_openbox()))
                  if self.ob.present else None)
         if not self.ob.present:
@@ -1904,10 +1958,6 @@ class App(Gtk.Window):
             p.add(label, fb)
         self.w_obtheme.connect("changed", self.preview_windows)
         GLib.idle_add(lambda: self.preview_windows() or False)
-        p.section("Desktops")
-        self.w_desktops = Gtk.SpinButton.new_with_range(1, 12, 1)
-        self.w_desktops.set_value(self.ob.desktops())
-        p.add("Number of desktops", self.w_desktops)
         return p
 
     def page_compositor(self):
@@ -2020,7 +2070,8 @@ class App(Gtk.Window):
         self.comp_preview.update(v)
 
     def page_wallpaper(self):
-        p = Page("Desktop", "The desktop background: pick an image and how it fits the screen.", [FEHBG],
+        p = Page("Desktop", "The desktop background, how it fits the screen, and how many desktops you have.",
+                 [FEHBG] + ([OB_RC] if self.ob.present else []),
                  reset=lambda: self.reset_page("Desktop", self.defaults_wallpaper()))
         img, mode, bg = read_fehbg()
         self.wall_path = img
@@ -2069,6 +2120,16 @@ class App(Gtk.Window):
         p.pack_start(self.wall_flow, False, False, 0)
         self._fill_walls(start)
         GLib.idle_add(lambda: self.preview_wallpaper() or False)
+        if self.ob.present:
+            lab = Gtk.Label(xalign=0, margin_top=10)
+            lab.set_markup("<b>Desktops</b>")
+            p.pack_start(lab, False, False, 0)
+            row = Gtk.Box(spacing=18)
+            self.w_desktops = Gtk.SpinButton.new_with_range(1, 12, 1)
+            self.w_desktops.set_value(self.ob.desktops())
+            row.pack_start(Gtk.Label(label="Number of desktops"), False, False, 0)
+            row.pack_start(self.w_desktops, False, False, 0)
+            p.pack_start(row, False, False, 0)
         return p
 
     def _fill_walls(self, folder):
@@ -2126,8 +2187,13 @@ class App(Gtk.Window):
             c.parse("#000000")
             self.w_wall_bg.set_rgba(c)
             self.preview_wallpaper()
-        return [("Fit", labels[cur], labels["fill"], lambda: self.w_wall_mode.set_active(0)),
-                ("Background colour", self._wall_bg_hex(), "#000000", black)]
+        items = [("Fit", labels[cur], labels["fill"], lambda: self.w_wall_mode.set_active(0)),
+                 ("Background colour", self._wall_bg_hex(), "#000000", black)]
+        if self.ob.present:
+            n = stock_openbox()["desktops"]
+            items.append(("Number of desktops", str(int(self.w_desktops.get_value())), str(n),
+                          lambda: self.w_desktops.set_value(n)))
+        return items
 
     def page_keys(self):
         box = Page("Keyboard",
@@ -2191,6 +2257,59 @@ class App(Gtk.Window):
                 row("Terminal", terminals(), current_terminal())
         p.add("", Gtk.Label(label="Apps you pick with \u201cOpen With\u201d in the file manager are kept too.",
                             xalign=0, wrap=True))
+        return p
+
+    def page_about(self):
+        p = Page("About", "KennyDE, this computer, and where to get help.")
+        top = Gtk.Box(spacing=20, margin_top=4)
+        theme = Gtk.IconTheme.get_default()
+        logo = Gtk.Image()
+        if theme.has_icon("kennyde"):
+            logo.set_from_pixbuf(theme.load_icon("kennyde", 112, 0))
+        else:
+            logo.set_from_icon_name("kennyde-preferences", Gtk.IconSize.DIALOG)
+        top.pack_start(logo, False, False, 0)
+        names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+        vers = package_versions(KENNYDE_PACKAGES)
+        kd = vers.get("kennyde", "")
+        t = Gtk.Label(xalign=0)
+        t.set_markup("<span size='xx-large' weight='bold'>KennyDE</span>"
+                     + (f"  <span size='large'>{GLib.markup_escape_text(kd.split('.r')[0].split('-')[0])}</span>" if kd else ""))
+        names.pack_start(t, False, False, 0)
+        sub = Gtk.Label(label="A light, good-looking desktop built on Openbox and Cairo-Dock.", xalign=0, wrap=True)
+        sub.get_style_context().add_class("dim-label")
+        names.pack_start(sub, False, False, 0)
+        links = Gtk.Box(spacing=12)
+        links.pack_start(Gtk.LinkButton.new_with_label(KENNYDE_URL, "Website"), False, False, 0)
+        links.pack_start(Gtk.LinkButton.new_with_label(KENNYDE_URL + "/kennyde/issues", "Report a problem"),
+                         False, False, 0)
+        names.pack_start(links, False, False, 0)
+        top.pack_start(names, True, True, 0)
+        p.pack_start(top, False, False, 0)
+        p.reorder_child(top, 2)
+
+        self.about_facts = system_facts()
+        p.section("This computer")
+        for label, value in self.about_facts:
+            p.add(label, Gtk.Label(label=value, xalign=0, selectable=True, wrap=True))
+        p.section("KennyDE parts")
+        for n in KENNYDE_PACKAGES:
+            if n in vers:
+                p.add(n, Gtk.Label(label=vers[n], xalign=0, selectable=True))
+        copy = Gtk.Button(label="Copy details", halign=Gtk.Align.START)
+        copy.set_tooltip_text("Copy everything on this page, to paste into a bug report.")
+
+        def do_copy(*_):
+            lines = [f"{l}: {v}" for l, v in self.about_facts] + [f"{n} {v}" for n, v in vers.items()]
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("\n".join(lines), -1)
+            self.status.set_text("Copied the details to the clipboard.")
+        copy.connect("clicked", do_copy)
+        p.add("", copy)
+        lic = Gtk.Label(xalign=0, wrap=True)
+        lic.set_markup("<small>KennyDE and its apps are free software (GPL-3.0 or later). "
+                       "The KennyDE logo and wallpapers are CC BY-SA 4.0.</small>")
+        lic.get_style_context().add_class("dim-label")
+        p.add("", lic)
         return p
 
     def page_power(self):
@@ -2425,8 +2544,6 @@ class App(Gtk.Window):
         for place, label in OB_FONT_PLACES:
             if place in d["fonts"]:
                 items.append(self._font_item(label, self.w_obfonts[place], d["fonts"][place], self.preview_windows))
-        items.append(("Number of desktops", str(int(self.w_desktops.get_value())), str(d["desktops"]),
-                      lambda: self.w_desktops.set_value(d["desktops"])))
         return items
 
     def defaults_keys(self):
@@ -2537,8 +2654,8 @@ class App(Gtk.Window):
 
         # ---- Openbox (rc.xml) ----
         ob_keys = {"obtheme", "desktops", "keys"} | {k for k in now if k.startswith("ob:")}
-        if self.ob.present and self.w_obtheme is not None and ch & ob_keys:
-            if "obtheme" in ch and now["obtheme"]:
+        if self.ob.present and ch & ob_keys:
+            if "obtheme" in ch and now.get("obtheme"):
                 self.ob.set_theme(now["obtheme"])
             for place, _ in OB_FONT_PLACES:
                 if "ob:" + place in ch:
