@@ -920,6 +920,61 @@ def set_terminal(desktop_id):
 
 
 # --------------------------------------------------------------------------
+# power (xfce4-power-manager, through xfconf)
+# --------------------------------------------------------------------------
+
+XFPM = "/xfce4-power-manager/"
+# xfce4-power-manager's own numbers (common/xfpm-enum-glib.h)
+SLEEP_MODES = [(1, "Suspend"), (2, "Hibernate"), (5, "Hybrid sleep")]
+LID_ACTIONS = [("logind", "Let the system decide (logind)"), (4, "Do nothing"), (0, "Turn off the display"),
+               (3, "Lock the screen"), (1, "Suspend"), (2, "Hibernate")]
+BUTTON_ACTIONS = [(3, "Ask"), (0, "Do nothing"), (1, "Suspend"), (2, "Hibernate"), (4, "Shut down")]
+MINUTES = [0, 5, 10, 15, 20, 30, 40, 45, 60, 90, 120, 180]
+
+
+def has_battery():
+    for d in glob.glob("/sys/class/power_supply/*/type"):
+        try:
+            if open(d).read().strip() == "Battery":
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def xfpm_get(prop, default):
+    """Read one xfce4-power-manager setting (your value, else the system's/KennyDE's)."""
+    if not shutil.which("xfconf-query"):
+        return default
+    r = subprocess.run(["xfconf-query", "-c", "xfce4-power-manager", "-p", XFPM + prop],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return default
+    v = r.stdout.strip()
+    if isinstance(default, bool):
+        return v.lower() == "true"
+    try:
+        return int(v)
+    except ValueError:
+        return default
+
+
+def xfpm_set(prop, value):
+    t = "bool" if isinstance(value, bool) else "uint"
+    v = str(value).lower() if isinstance(value, bool) else str(int(value))
+    subprocess.run(["xfconf-query", "-c", "xfce4-power-manager", "-p", XFPM + prop,
+                    "-n", "-t", t, "-s", v], check=True, capture_output=True)
+
+
+def minutes_label(m):
+    if m == 0:
+        return "Never"
+    if m % 60 == 0:
+        return "1 hour" if m == 60 else f"{m // 60} hours"
+    return f"{m} minutes"
+
+
+# --------------------------------------------------------------------------
 # looks
 # --------------------------------------------------------------------------
 
@@ -1540,10 +1595,12 @@ class App(Gtk.Window):
         desktop = self._scroll(self.page_wallpaper())
         startup = self.page_startup()
         defapps = self._scroll(self.page_defapps())
+        power = self._scroll(self.page_power())
         for widget, name, title in [(appearance, "appearance", "Appearance"), (fonts, "fonts", "Fonts"),
                                     (desktop, "desktop", "Desktop"), (windows, "windows", "Windows"),
                                     (effects, "effects", "Effects"), (keys, "keyboard", "Keyboard"),
-                                    (startup, "startup", "Startup"), (defapps, "defapps", "Default Apps")]:
+                                    (startup, "startup", "Startup"), (defapps, "defapps", "Default Apps"),
+                                    (power, "power", "Power")]:
             stack.add_titled(widget, name, title)
 
         body = Gtk.Box()
@@ -1584,6 +1641,8 @@ class App(Gtk.Window):
             "autostart-add": tuple(self.as_added),
             "autostart-remove": tuple(sorted(self.as_removed)),
             "defapps": tuple((row, c.get_active_id()) for row, c in self.w_defapps.items()),
+            "power": tuple((k, w.get_active() if isinstance(w, Gtk.Switch) else w.get_active_id())
+                           for k, w in self.w_power.items()),
         }
         for key, val in self.compositor_values().items():
             v["pc:" + key] = round(val, 2) if isinstance(val, float) else val
@@ -2134,6 +2193,78 @@ class App(Gtk.Window):
                             xalign=0, wrap=True))
         return p
 
+    def page_power(self):
+        p = Page("Power", "Sleep, the screen, the lid and the power button. "
+                 "Saved in the power manager's settings and used straight away.",
+                 ["xfconf: xfce4-power-manager"])
+        self.w_power = {}
+        if not shutil.which("xfconf-query"):
+            p.add("", Gtk.Label(label="xfconf not found: install xfconf and xfce4-power-manager to use this page.",
+                                xalign=0, wrap=True))
+            return p
+
+        def combo(key, choices, current):
+            c = Gtk.ComboBoxText()
+            for v, label in choices:
+                c.append(str(v), label)
+            if not c.set_active_id(str(current)):
+                c.append(str(current), f"{current} (set elsewhere)"); c.set_active_id(str(current))
+            self.w_power[key] = c
+            return c
+
+        def mins(key, current):
+            return combo(key, [(m, minutes_label(m)) for m in MINUTES], current)
+
+        lid_logind = xfpm_get("logind-handle-lid-switch", False)
+        places = [("ac", "Plugged in")] + ([("battery", "On battery")] if has_battery() else [])
+        for where, title in places:
+            p.section(title)
+            p.add("Sleep after", mins(f"inactivity-on-{where}", xfpm_get(f"inactivity-on-{where}", 0)),
+                  "Idle time before the computer goes to sleep.")
+            p.add("How to sleep", combo(f"inactivity-sleep-mode-on-{where}", SLEEP_MODES,
+                                        xfpm_get(f"inactivity-sleep-mode-on-{where}", 1)))
+            p.add("Screen off after", mins(f"dpms-on-{where}-off", xfpm_get(f"dpms-on-{where}-off", 0)))
+            lid = "logind" if lid_logind else xfpm_get(f"lid-action-on-{where}", 4)
+            p.add("Closing the lid", combo(f"lid-action-on-{where}", LID_ACTIONS, lid))
+        lids = [w for k, w in self.w_power.items() if k.startswith("lid-action-on-")]
+
+        def lid_changed(c):
+            # "Let the system decide" is all-or-nothing: logind either handles the lid or doesn't
+            for o in lids:
+                if o is not c and ((c.get_active_id() == "logind") != (o.get_active_id() == "logind")):
+                    o.set_active_id(c.get_active_id())
+        for c in lids:
+            c.connect("changed", lid_changed)
+        p.section("Buttons and locking")
+        p.add("Power button", combo("power-button-action", BUTTON_ACTIONS, xfpm_get("power-button-action", 3)))
+        lock = Gtk.Switch(halign=Gtk.Align.START, active=xfpm_get("lock-screen-suspend-hibernate", False))
+        self.w_power["lock-screen-suspend-hibernate"] = lock
+        p.add("Lock before sleeping", lock, "Ask for your password when the computer wakes up.")
+        p.add("", Gtk.Label(label="\u201cLet the system decide\u201d leaves the lid to logind "
+                            "(/etc/systemd/logind.conf), the way KennyDE ships.", xalign=0, wrap=True))
+        return p
+
+    def _power_apply(self, now, before):
+        new = dict(now)
+        changed = {k: v for k, v in new.items() if before.get(k) != v}
+        for k, v in changed.items():
+            if k.startswith("lid-action-on-"):
+                if v != "logind":
+                    xfpm_set(k, int(v))
+            elif isinstance(v, bool):
+                xfpm_set(k, v)
+            else:
+                xfpm_set(k, int(v))
+                if k.startswith("dpms-on-") and int(v) > 0:
+                    xfpm_set("dpms-enabled", True)
+                    # screen "sleep" must come before "off"; use off only
+                    xfpm_set(k.replace("-off", "-sleep"), 0)
+        if any(k.startswith("lid-action-on-") for k in changed):
+            # logind handles the lid only when every lid row says so
+            xfpm_set("logind-handle-lid-switch",
+                     all(v == "logind" for k, v in new.items() if k.startswith("lid-action-on-")))
+        return bool(changed)
+
     def page_startup(self):
         box = Page("Startup", "Programs that start when you log in. Switch one off to stop it starting; "
                    "KennyDE's own pieces ask first.", [AUTOSTART_USER])
@@ -2446,6 +2577,15 @@ class App(Gtk.Window):
                 done.append("compositor (" + self.pc.reload_or_start() + ")")
             except OSError as e:
                 self.status.set_text(f"Couldn't save picom settings: {e}")
+                return
+
+        # ---- power (xfconf: xfce4-power-manager) ----
+        if "power" in ch:
+            try:
+                self._power_apply(now["power"], dict(self.initial.get("power", ())))
+                done.append("power")
+            except (subprocess.CalledProcessError, OSError, ValueError) as e:
+                self.status.set_text(f"Couldn't save the power settings: {e}")
                 return
 
         # ---- default apps (~/.config/mimeapps.list, xdg-terminals.list) ----

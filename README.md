@@ -6,7 +6,9 @@ The pages: **Appearance**, **Fonts**, **Desktop** (wallpaper), **Windows** (Open
 (picom), **Keyboard**, **Startup** (what starts at login: switch items on or off, add your own;
 changes go to `~/.config/autostart` as standard XDG overrides) and **Default Apps** (browser, email,
 file manager, terminal, editor, images, PDF, video, music, archives; each row sets every file type of
-its kind in `~/.config/mimeapps.list`, the terminal goes to `~/.config/xdg-terminals.list`). On KennyDE it starts from KennyDE's defaults (`/etc/xdg/kennyde`): a new
+its kind in `~/.config/mimeapps.list`, the terminal goes to `~/.config/xdg-terminals.list`) and **Power**
+(sleep, screen off, lid and power button, plugged in and on battery; saved in xfce4-power-manager's
+xfconf settings). On KennyDE it starts from KennyDE's defaults (`/etc/xdg/kennyde`): a new
 user sees the settings they actually have, "Reset to defaults" goes back to KennyDE's look, and
 your own files in `~/.config` are only written when you change something.
 
