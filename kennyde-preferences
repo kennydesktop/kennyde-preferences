@@ -2,8 +2,9 @@
 """KennyDE Preferences - the KennyDE control center: one place for the look of the desktop.
 
 Writes each setting where it actually takes effect (only what you change):
-  * GTK theme, icons, cursor, fonts, text smoothing -> xfconf (xsettings channel,
-    used by xfsettingsd) and ~/.config/gtk-3.0/settings.ini (+ ~/.gtkrc-2.0)
+  * GTK theme, icons, cursor, fonts, text smoothing -> ~/.config/xsettingsd/xsettingsd.conf
+    (KennyDE's xsettingsd, reloaded live; xfconf instead where xfsettingsd runs)
+    and ~/.config/gtk-3.0/settings.ini (+ ~/.gtkrc-2.0)
   * Cursor, for everything outside GTK too -> ~/.icons/default/index.theme, ~/.Xresources
     (merged live with xrdb), XCURSOR_THEME/XCURSOR_SIZE in ~/.xprofile, then `openbox --restart`
   * Applications Menu (Cairo-Dock GMenu) font and icon size -> GMenu.conf
@@ -126,8 +127,39 @@ def cursor_themes():
 
 
 # --------------------------------------------------------------------------
-# xsettings: xfconf (if xfsettingsd is the settings daemon) + settings.ini
+# xsettings: xsettingsd (KennyDE) or xfconf (xfsettingsd), + settings.ini
 # --------------------------------------------------------------------------
+
+XSD_USER = os.path.join(CONFIG, "xsettingsd", "xsettingsd.conf")
+
+
+def read_xsd(path):
+    """{"Net/ThemeName": raw value text} from an xsettingsd file."""
+    out = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#"):
+                name, _, value = line.partition(" ")
+                out[name] = value.strip()
+    except (OSError, TypeError):
+        pass
+    return out
+
+
+def xsd_unquote(v):
+    if len(v) >= 2 and v[0] == v[-1] == '"':
+        return v[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return v
+
+
+def xsd_quote(v):
+    return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def process_running(name):
+    return subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), name],
+                          capture_output=True).returncode == 0
 
 class XSettings:
     # xfconf property -> (settings.ini key, gtk2 key, type)
@@ -146,7 +178,21 @@ class XSettings:
     }
 
     def __init__(self):
-        self.xfconf = shutil.which("xfconf-query") is not None
+        has_xfconf = shutil.which("xfconf-query") is not None
+        if process_running("xsettingsd"):
+            self.backend = "xsettingsd"
+        elif process_running("xfsettingsd") and has_xfconf:
+            self.backend = "xfconf"
+        elif shutil.which("xsettingsd"):
+            self.backend = "xsettingsd"
+        else:
+            self.backend = "xfconf" if has_xfconf else "ini"
+        self.xfconf = self.backend == "xfconf"
+        self.xsd = {}
+        if self.backend == "xsettingsd":
+            # KennyDE's file under yours: what xsettingsd shows apps
+            self.xsd = read_xsd(system_config("xsettingsd", "xsettingsd.conf"))
+            self.xsd.update(read_xsd(XSD_USER))
         self.ini = configparser.ConfigParser(interpolation=None, strict=False)
         self.ini.optionxform = str
         self.ini.read(GTK3_INI, encoding="utf-8")
@@ -154,6 +200,8 @@ class XSettings:
             self.ini.add_section("Settings")
 
     def get(self, prop, default=None):
+        if self.backend == "xsettingsd" and prop.lstrip("/") in self.xsd:
+            return xsd_unquote(self.xsd[prop.lstrip("/")])
         if self.xfconf:
             r = subprocess.run(["xfconf-query", "-c", "xsettings", "-p", prop],
                                capture_output=True, text=True)
@@ -167,6 +215,8 @@ class XSettings:
     def set(self, prop, value):
         ini_key, _, typ = self.MAP[prop]
         value = str(value)
+        if self.backend == "xsettingsd":
+            self.xsd[prop.lstrip("/")] = value if typ == "int" else xsd_quote(value)
         if self.xfconf:
             subprocess.run(["xfconf-query", "-c", "xsettings", "-p", prop, "-n", "-t", typ, "-s", value],
                            capture_output=True, text=True)
@@ -174,6 +224,14 @@ class XSettings:
             self.ini.set("Settings", ini_key, value)
 
     def save_files(self):
+        if self.backend == "xsettingsd":
+            # xsettingsd reads one file: write it whole, then have it reload (live)
+            os.makedirs(os.path.dirname(XSD_USER), exist_ok=True)
+            with open(XSD_USER, "w", encoding="utf-8") as fh:
+                fh.write("# Your desktop look (written by KennyDE; KennyDE Preferences changes it)\n")
+                for k, v in self.xsd.items():
+                    fh.write(f"{k} {v}\n")
+            subprocess.run(["pkill", "-HUP", "-x", "-u", str(os.getuid()), "xsettingsd"], capture_output=True)
         os.makedirs(os.path.dirname(GTK3_INI), exist_ok=True)
         with open(GTK3_INI, "w", encoding="utf-8") as fh:
             self.ini.write(fh, space_around_delimiters=False)
@@ -1412,6 +1470,9 @@ def set_combo(c, text):
 STOCK_GTK = {"gtk": "Adwaita", "icons": "Adwaita", "cursor": "Adwaita", "csize": 24}
 # KennyDE's look, when its defaults are installed (read from its xsettings defaults)
 def _kennyde_xsettings():
+    xsd = read_xsd("/etc/xdg/kennyde/xsettingsd/xsettingsd.conf")
+    if xsd:
+        return {"/" + k: xsd_unquote(v) for k, v in xsd.items()}
     p = "/etc/xdg/kennyde/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
     try:
         root = ET.parse(p).getroot()
@@ -1721,7 +1782,8 @@ class App(Gtk.Window):
     # ---- pages ----------------------------------------------------------
     def page_appearance(self):
         p = Page("Appearance", "Pick a look to change the whole desktop at once, then fine-tune any part below.",
-                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", CURSOR_DEFAULT, XRESOURCES, XPROFILE],
+                 [GTK3_INI, GTK2_RC, XSD_USER if self.xs.backend == "xsettingsd" else "xfconf: xsettings",
+                  CURSOR_DEFAULT, XRESOURCES, XPROFILE],
                  reset=lambda: self.reset_page("Appearance", self.defaults_appearance()))
         self.looks = load_looks()
         self.look_cards = {}
@@ -1774,8 +1836,9 @@ class App(Gtk.Window):
         if styles and os.path.isfile(os.path.join(DOCK_THEME, "cairo-dock.conf")):
             self.w_dock = combo(["Keep current"] + styles, "Keep current")
             p.add("Dock style", self.w_dock, "Colours, frame and indicators of the dock; its launchers stay as they are.")
-        if not self.xs.xfconf:
-            p.add("", Gtk.Label(label="xfconf not found: settings go to settings.ini only.", xalign=0))
+        if self.xs.backend == "ini":
+            p.add("", Gtk.Label(label="No settings daemon found (xsettingsd): settings go to settings.ini only, "
+                                "so open apps change after a restart.", xalign=0, wrap=True))
 
         # preview: this window takes on the theme; sample widgets, icons, cursor
         p.section("Preview")
@@ -1884,7 +1947,7 @@ class App(Gtk.Window):
 
     def page_fonts(self):
         p = Page("Fonts", "Fonts and text smoothing for applications, and the fonts of the Cairo-Dock and desktop menus.",
-                 [GTK3_INI, GTK2_RC, "xfconf: xsettings", GMENU_CONF] + ([OB_RC] if self.ob.present else []),
+                 [GTK3_INI, GTK2_RC, XSD_USER if self.xs.backend == "xsettingsd" else "xfconf: xsettings", GMENU_CONF] + ([OB_RC] if self.ob.present else []),
                  reset=lambda: self.reset_page("Fonts", self.defaults_fonts()))
         self.w_font = Gtk.FontButton(font=self.xs.get("/Gtk/FontName", "Sans 10"))
         self.w_mono = Gtk.FontButton(font=self.xs.get("/Gtk/MonospaceFontName", "Monospace 10"))
