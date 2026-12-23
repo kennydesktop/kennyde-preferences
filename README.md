@@ -1,4 +1,6 @@
-# Desktop Preferences
+# KennyDE Preferences
+
+(formerly Desktop Preferences)
 
 One place for the look of an Openbox desktop: a replacement for LXAppearance and
 ObConf that writes each setting where it actually takes effect.
@@ -31,9 +33,9 @@ only write `settings.ini` (like LXAppearance) seem to do nothing.
 Dependencies: `python-gobject`, `python-cairo`, `gtk3`, `procps-ng` (pgrep/pkill); optional: `xfconf` (so theme settings stick under `xfsettingsd`), `openbox`, `picom`, `cairo-dock` (Applications Menu settings).
 
 ```sh
-sudo ln -sf "$PWD/desktop-preferences" /usr/local/bin/desktop-preferences
-install -Dm644 desktop-preferences.desktop ~/.local/share/applications/desktop-preferences.desktop
-install -Dm644 icons/desktop-preferences.svg ~/.local/share/icons/hicolor/scalable/apps/desktop-preferences.svg
+sudo ln -sf "$PWD/kennyde-preferences" /usr/local/bin/kennyde-preferences
+install -Dm644 kennyde-preferences.desktop ~/.local/share/applications/kennyde-preferences.desktop
+install -Dm644 icons/kennyde-preferences.svg ~/.local/share/icons/hicolor/scalable/apps/kennyde-preferences.svg
 ```
 
 The icon (a glass monitor with three glowing sliders) is from the Kenny Glow icon theme, which

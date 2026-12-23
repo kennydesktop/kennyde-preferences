@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Desktop Preferences - one place for the look of an Openbox desktop.
+"""KennyDE Preferences - the KennyDE control center: one place for the look of the desktop.
 
 Writes each setting where it actually takes effect (only what you change):
   * GTK theme, icons, cursor, fonts, text smoothing -> xfconf (xsettings channel,
@@ -35,7 +35,7 @@ gi.require_version("PangoCairo", "1.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gtk, Gdk, GdkPixbuf, Pango, PangoCairo, GLib  # noqa: E402
 
-APP_NAME = "Desktop Preferences"
+APP_NAME = "KennyDE Preferences"
 HOME = os.path.expanduser("~")
 CONFIG = os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))
 DATA = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"))
@@ -1160,7 +1160,7 @@ class App(Gtk.Window):
     def __init__(self):
         super().__init__(title=APP_NAME)
         self.set_default_size(820, 740)
-        self.set_icon_name("desktop-preferences")
+        self.set_icon_name("kennyde-preferences")
         self.xs = XSettings()
         self.gm = GMenuConf()
         self.ob = OpenboxRC()
