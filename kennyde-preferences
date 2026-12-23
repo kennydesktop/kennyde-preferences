@@ -723,6 +723,119 @@ class PicomConf:
 
 
 # --------------------------------------------------------------------------
+# startup (XDG autostart)
+# --------------------------------------------------------------------------
+
+AUTOSTART_USER = os.path.join(CONFIG, "autostart")
+# KennyDE's core: turning these off breaks the desktop, so the Startup page asks first
+KENNYDE_CORE = {"kennyde-settings.desktop": "settings daemon (themes, fonts)",
+                "kennyde-polkit.desktop": "password prompts for admin actions",
+                "kennyde-compositor.desktop": "compositor (shadows, glow)",
+                "kennyde-tray-watcher.desktop": "the tray",
+                "kennyde-dock.desktop": "the dock and its menu"}
+
+
+def desktop_keys(text):
+    """The [Desktop Entry] keys of a .desktop file (unlocalised)."""
+    keys, inside = {}, False
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("["):
+            inside = (t == "[Desktop Entry]")
+        elif inside and "=" in t and not t.startswith("#"):
+            k, v = t.split("=", 1)
+            keys.setdefault(k.strip(), v.strip())
+    return keys
+
+
+def desktop_set(text, key, value):
+    """Set (or add) a key in the [Desktop Entry] section, leaving the rest of the file as it was."""
+    lines, inside, done, out = text.splitlines(), False, False, []
+    for line in lines:
+        t = line.strip()
+        if t.startswith("["):
+            if inside and not done:
+                out.append(f"{key}={value}"); done = True
+            inside = (t == "[Desktop Entry]")
+        elif inside and t.split("=", 1)[0].strip() == key:
+            line = f"{key}={value}"; done = True
+        out.append(line)
+    if not done:
+        out.append(f"{key}={value}")
+    return "\n".join(out) + "\n"
+
+
+def autostart_entries():
+    """[(file name, path that counts, system path or None, keys)] for KennyDE, in name order:
+    your own copy in ~/.config/autostart wins over the system one."""
+    dirs = [AUTOSTART_USER] + [os.path.join(d, "autostart") for d in XDG_DIRS]
+    if "/etc/xdg/autostart" not in dirs:
+        dirs.append("/etc/xdg/autostart")
+    found = {}
+    for d in dirs:
+        for f in sorted(glob.glob(os.path.join(d, "*.desktop"))):
+            found.setdefault(os.path.basename(f), []).append(f)
+    desktops = [x for x in os.environ.get("XDG_CURRENT_DESKTOP", "KennyDE").split(":") if x]
+    out = []
+    for name, paths in sorted(found.items()):
+        try:
+            keys = desktop_keys(open(paths[0], encoding="utf-8", errors="replace").read())
+        except OSError:
+            continue
+        only = [x for x in keys.get("OnlyShowIn", "").split(";") if x]
+        nots = [x for x in keys.get("NotShowIn", "").split(";") if x]
+        if (only and not set(only) & set(desktops)) or set(nots) & set(desktops):
+            continue                         # not for this desktop: never starts here
+        tx = keys.get("TryExec", "")
+        if tx and not (shutil.which(tx) or os.access(tx, os.X_OK)):
+            continue                         # not installed
+        system = next((p for p in paths if not p.startswith(AUTOSTART_USER + os.sep)), None)
+        out.append((name, paths[0], system, keys))
+    return out
+
+
+def autostart_enabled(keys):
+    return keys.get("Hidden", "").lower() != "true" and keys.get("X-GNOME-Autostart-enabled", "").lower() != "false"
+
+
+def autostart_set(name, enabled):
+    """Turn a startup item on or off for you: edits your own copy, or makes a small override of the
+    system one in ~/.config/autostart (the XDG standard). Switching an override back on removes it."""
+    user = os.path.join(AUTOSTART_USER, name)
+    system = next((os.path.join(d, "autostart", name) for d in XDG_DIRS + ["/etc/xdg"]
+                   if os.path.isfile(os.path.join(d, "autostart", name))), None)
+    if os.path.isfile(user):
+        text = open(user, encoding="utf-8", errors="replace").read()
+        if enabled and desktop_keys(text).get("X-KennyDE-Override") == "true":
+            os.remove(user)                  # our own "off" override: the system entry counts again
+            return
+        text = desktop_set(text, "Hidden", "false" if enabled else "true")
+        if enabled:
+            text = desktop_set(text, "X-GNOME-Autostart-enabled", "true")
+    elif system and not enabled:
+        text = open(system, encoding="utf-8", errors="replace").read()
+        text = desktop_set(desktop_set(text, "Hidden", "true"), "X-KennyDE-Override", "true")
+    else:
+        return
+    os.makedirs(AUTOSTART_USER, exist_ok=True)
+    with open(user, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def autostart_add(label, command):
+    """Your own startup item: ~/.config/autostart/<name>.desktop. Returns its file name."""
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "program"
+    name, n = f"{slug}.desktop", 2
+    while os.path.exists(os.path.join(AUTOSTART_USER, name)):
+        name, n = f"{slug}-{n}.desktop", n + 1
+    os.makedirs(AUTOSTART_USER, exist_ok=True)
+    with open(os.path.join(AUTOSTART_USER, name), "w", encoding="utf-8") as fh:
+        fh.write(f"[Desktop Entry]\nType=Application\nName={label}\nExec={command}\n"
+                 "Comment=Added in KennyDE Preferences\n")
+    return name
+
+
+# --------------------------------------------------------------------------
 # looks
 # --------------------------------------------------------------------------
 
@@ -1341,9 +1454,11 @@ class App(Gtk.Window):
         keys = self.page_keys()
         effects = self._scroll(self.page_compositor())
         desktop = self._scroll(self.page_wallpaper())
+        startup = self.page_startup()
         for widget, name, title in [(appearance, "appearance", "Appearance"), (fonts, "fonts", "Fonts"),
                                     (desktop, "desktop", "Desktop"), (windows, "windows", "Windows"),
-                                    (effects, "effects", "Effects"), (keys, "keyboard", "Keyboard")]:
+                                    (effects, "effects", "Effects"), (keys, "keyboard", "Keyboard"),
+                                    (startup, "startup", "Startup")]:
             stack.add_titled(widget, name, title)
 
         body = Gtk.Box()
@@ -1380,6 +1495,9 @@ class App(Gtk.Window):
             "menu_font": self.w_menu_font.get_font() if self.w_menu_font else None,
             "keys": [(r[0], r[1]) for r in self.keystore],
             "dock": self.w_dock.get_active_text() if self.w_dock else None,
+            "autostart": tuple(sorted((n, sw.get_active()) for n, sw in self.as_switches.items())),
+            "autostart-add": tuple(self.as_added),
+            "autostart-remove": tuple(sorted(self.as_removed)),
         }
         for key, val in self.compositor_values().items():
             v["pc:" + key] = round(val, 2) if isinstance(val, float) else val
@@ -1901,6 +2019,107 @@ class App(Gtk.Window):
             box.set_sensitive(False)
         return box
 
+    def page_startup(self):
+        box = Page("Startup", "Programs that start when you log in. Switch one off to stop it starting; "
+                   "KennyDE's own pieces ask first.", [AUTOSTART_USER])
+        self.as_switches, self.as_rows, self.as_added, self.as_removed = {}, {}, [], set()
+        self.as_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.as_list.get_style_context().add_class("frame")
+        for name, path, system, keys in autostart_entries():
+            self._startup_row(name, keys, system, path)
+        sw = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        sw.set_min_content_height(360)
+        sw.add(self.as_list)
+        add_b = Gtk.Button(label="Add a program…")
+        add_b.connect("clicked", self._startup_add)
+        btns = Gtk.Box(spacing=6)
+        btns.pack_start(add_b, False, False, 0)
+        box.pack_start(sw, True, True, 0)
+        box.pack_start(btns, False, False, 0)
+        return box
+
+    def _startup_row(self, name, keys, system, path, added=False):
+        row = Gtk.Box(spacing=12, margin=8)
+        icon = Gtk.Image.new_from_icon_name(keys.get("Icon") or "application-x-executable", Gtk.IconSize.DND)
+        row.pack_start(icon, False, False, 0)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(xalign=0)
+        title.set_markup(f"<b>{GLib.markup_escape_text(keys.get('Name') or name)}</b>")
+        text.pack_start(title, False, False, 0)
+        where = ("KennyDE core: " + KENNYDE_CORE[name]) if name in KENNYDE_CORE else \
+                ("added by you" if added or not system else
+                 ("system, changed by you" if system and path != system else "system"))
+        sub = keys.get("Comment") or keys.get("Exec", "")
+        info = Gtk.Label(label=f"{sub}  ·  {where}" if sub else where, xalign=0, wrap=True)
+        info.get_style_context().add_class("dim-label")
+        text.pack_start(info, False, False, 0)
+        row.pack_start(text, True, True, 0)
+        if not system or added:              # your own items can be removed
+            rm = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
+            rm.set_tooltip_text("Remove this startup item")
+            rm.set_valign(Gtk.Align.CENTER)
+            rm.connect("clicked", self._startup_remove, name)
+            row.pack_end(rm, False, False, 0)
+        sw = Gtk.Switch(active=autostart_enabled(keys), valign=Gtk.Align.CENTER)
+        sw.connect("state-set", self._startup_switch, name)
+        row.pack_end(sw, False, False, 0)
+        self.as_switches[name] = sw
+        lr = Gtk.ListBoxRow(activatable=False)
+        lr.add(row)
+        self.as_rows[name] = lr
+        self.as_list.add(lr)
+        lr.show_all()
+
+    def _startup_reload(self):
+        """Rebuild the list from the files, after Apply."""
+        for row in list(self.as_rows.values()):
+            self.as_list.remove(row)
+        self.as_switches, self.as_rows, self.as_added, self.as_removed = {}, {}, [], set()
+        for name, path, system, keys in autostart_entries():
+            self._startup_row(name, keys, system, path)
+
+    def _startup_switch(self, sw, state, name):
+        if not state and name in KENNYDE_CORE:
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                                  buttons=Gtk.ButtonsType.OK_CANCEL,
+                                  text=f"Turn off {KENNYDE_CORE[name]}?")
+            d.format_secondary_text("This is part of KennyDE itself. Without it, parts of the desktop "
+                                    "won't work after you next log in. You can switch it back on here.")
+            ok = d.run() == Gtk.ResponseType.OK
+            d.destroy()
+            if not ok:
+                return True                  # keep it on
+        return False
+
+    def _startup_add(self, *_):
+        d = Gtk.Dialog(title="Add a startup program", transient_for=self, modal=True)
+        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Add", Gtk.ResponseType.OK)
+        g = Gtk.Grid(column_spacing=12, row_spacing=10, margin=14)
+        n, c = Gtk.Entry(hexpand=True), Gtk.Entry(hexpand=True, placeholder_text="e.g. conky or syncthing -no-browser")
+        g.attach(Gtk.Label(label="Name", xalign=1), 0, 0, 1, 1); g.attach(n, 1, 0, 1, 1)
+        g.attach(Gtk.Label(label="Command", xalign=1), 0, 1, 1, 1); g.attach(c, 1, 1, 1, 1)
+        d.get_content_area().add(g)
+        d.show_all()
+        if d.run() == Gtk.ResponseType.OK and n.get_text().strip() and c.get_text().strip():
+            label, cmd = n.get_text().strip(), c.get_text().strip()
+            self.as_added.append((label, cmd))
+            self._startup_row(f"new:{len(self.as_added)}", {"Name": label, "Exec": cmd}, None, None, added=True)
+            self.status.set_text(f"\u201c{label}\u201d will be added when you press Apply.")
+        d.destroy()
+
+    def _startup_remove(self, _b, name):
+        row = self.as_rows.pop(name, None)
+        if row:
+            self.as_list.remove(row)
+        self.as_switches.pop(name, None)
+        if name.startswith("new:"):
+            i = int(name[4:]) - 1
+            if 0 <= i < len(self.as_added):
+                self.as_added[i] = None
+        else:
+            self.as_removed.add(name)
+        self.status.set_text("Removed from the list; press Apply to save.")
+
     def _edited(self, _r, path, text, col):
         self.keystore[path][col] = text.strip()
 
@@ -2114,6 +2333,31 @@ class App(Gtk.Window):
                 self.status.set_text(f"Couldn't save picom settings: {e}")
                 return
 
+        # ---- startup (~/.config/autostart) ----
+        if {"autostart", "autostart-add", "autostart-remove"} & ch:
+            try:
+                before = dict(self.initial.get("autostart", ()))
+                for name, on in now["autostart"]:
+                    if not name.startswith("new:") and before.get(name) is not None and before[name] != on:
+                        autostart_set(name, on)
+                for name in now["autostart-remove"]:
+                    if name not in self.initial.get("autostart-remove", ()):
+                        p = os.path.join(AUTOSTART_USER, name)
+                        if os.path.isfile(p):
+                            os.remove(p)
+                for i, item in enumerate(now["autostart-add"]):
+                    if item and (i >= len(self.initial.get("autostart-add", ())) or not self.initial["autostart-add"][i]):
+                        label, cmd = item
+                        real = autostart_add(label, cmd)
+                        on = self.as_switches.get(f"new:{i + 1}")
+                        if on is not None and not on.get_active():
+                            autostart_set(real, False)
+                done.append("startup (from your next login)")
+                self._startup_reload()
+            except OSError as e:
+                self.status.set_text(f"Couldn't save the startup settings: {e}")
+                return
+
         # ---- wallpaper (feh, saved to ~/.fehbg) ----
         if {"wall", "wall-mode", "wall-bg"} & ch and now["wall"]:
             err = set_wallpaper(now["wall"], now["wall-mode"], self._wall_bg_hex())
@@ -2135,7 +2379,7 @@ class App(Gtk.Window):
             GLib.timeout_add(1000, self._restart_dock)
             if "dock style" not in done:
                 done.append("Applications Menu")
-        self.initial = now
+        self.initial = self.snapshot()
         msg = "Applied: " + ", ".join(done) + "." if done else "Nothing to apply."
         if cursor_relogin:
             msg += " Log out and back in for the new cursor on title bars and the desktop."

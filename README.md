@@ -3,7 +3,8 @@
 (formerly Desktop Preferences)
 
 The pages: **Appearance**, **Fonts**, **Desktop** (wallpaper), **Windows** (Openbox), **Effects**
-(picom) and **Keyboard**. On KennyDE it starts from KennyDE's defaults (`/etc/xdg/kennyde`): a new
+(picom), **Keyboard** and **Startup** (what starts at login: switch items on or off, add your own;
+changes go to `~/.config/autostart` as standard XDG overrides). On KennyDE it starts from KennyDE's defaults (`/etc/xdg/kennyde`): a new
 user sees the settings they actually have, "Reset to defaults" goes back to KennyDE's look, and
 your own files in `~/.config` are only written when you change something.
 
