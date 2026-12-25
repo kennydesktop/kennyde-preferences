@@ -20,6 +20,7 @@ License: GPL-3.0-or-later
 """
 
 import configparser
+import json
 import glob
 import os
 import shutil
@@ -239,6 +240,33 @@ class XSettings:
         if ini_key:
             self.ini.set("Settings", ini_key, value)
 
+    # text size: Xft/DPI is in 1024ths for xsettingsd and GTK's settings.ini, plain for xfconf
+    def dpi(self):
+        """The text DPI in use (96 = 100% when none is set)."""
+        v = None
+        if self.backend == "xsettingsd":
+            v = self.xsd.get("Xft/DPI")
+        elif self.xfconf:
+            r = subprocess.run(["xfconf-query", "-c", "xsettings", "-p", "/Xft/DPI"], capture_output=True, text=True)
+            v = r.stdout.strip() if r.returncode == 0 else None
+        if v is None and self.ini.has_option("Settings", "gtk-xft-dpi"):
+            v = self.ini.get("Settings", "gtk-xft-dpi")
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 96
+        if n <= 0:
+            return 96
+        return round(n / 1024) if n >= 1024 * 10 else n
+
+    def set_dpi(self, dpi):
+        if self.backend == "xsettingsd":
+            self.xsd["Xft/DPI"] = str(int(dpi) * 1024)
+        if self.xfconf:
+            subprocess.run(["xfconf-query", "-c", "xsettings", "-p", "/Xft/DPI", "-n", "-t", "int", "-s", str(int(dpi))],
+                           capture_output=True, text=True)
+        self.ini.set("Settings", "gtk-xft-dpi", str(int(dpi) * 1024))
+
     def save_files(self):
         if self.backend == "xsettingsd":
             # xsettingsd reads one file: write it whole, then have it reload (live)
@@ -404,6 +432,38 @@ class OpenboxRC:
 
     def set_desktops(self, n):
         self._child(self._child(self.root, "desktops"), "number").text = str(n)
+
+    # clicks on the desktop (the Root context): button -> the menu it shows
+    def _root_context(self, create=False):
+        mouse = self._child(self.root, "mouse", create)
+        if mouse is None:
+            return None
+        for ctx in mouse.findall(q("context")):
+            if ctx.get("name") == "Root":
+                return ctx
+        return ET.SubElement(mouse, q("context"), {"name": "Root"}) if create else None
+
+    def root_click(self, button):
+        """True if clicking this button on the desktop shows a menu."""
+        ctx = self._root_context()
+        if ctx is None:
+            return False
+        for mb in ctx.findall(q("mousebind")):
+            if mb.get("button") == button and any(a.get("name") == "ShowMenu" for a in mb.findall(q("action"))):
+                return True
+        return False
+
+    def set_root_click(self, button, menu, on):
+        ctx = self._root_context(create=on)
+        if ctx is None:
+            return
+        for mb in list(ctx.findall(q("mousebind"))):
+            if mb.get("button") == button and any(a.get("name") == "ShowMenu" for a in mb.findall(q("action"))):
+                ctx.remove(mb)
+        if on:
+            mb = ET.SubElement(ctx, q("mousebind"), {"button": button, "action": "Press"})
+            a = ET.SubElement(mb, q("action"), {"name": "ShowMenu"})
+            ET.SubElement(a, q("menu")).text = menu
 
     # keyboard shortcuts that run a command
     def keybinds(self):
@@ -1046,6 +1106,56 @@ def minutes_label(m):
     if m % 60 == 0:
         return "1 hour" if m == 60 else f"{m // 60} hours"
     return f"{m} minutes"
+
+
+# --------------------------------------------------------------------------
+# applications menu (kenny-menu, your changes in ~/.config/kennyde/menu.conf)
+# --------------------------------------------------------------------------
+
+MENU_CONF = os.path.join(CONFIG, "kennyde", "menu.conf")
+
+
+def kenny_menu_list():
+    """kenny-menu's view of the menu: {"sections": [...], "apps": [...]}, or None."""
+    if not shutil.which("kenny-menu"):
+        return None
+    r = subprocess.run(["kenny-menu", "--json"], capture_output=True, text=True)
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def write_menu_conf(apps, rows):
+    """Your changes only (what differs from KennyDE's layout); entries for apps that aren't
+    installed right now are kept, so they come back as you left them."""
+    c = configparser.ConfigParser(allow_no_value=True, delimiters=("=",), interpolation=None, strict=False)
+    c.optionxform = str
+    try:
+        c.read(MENU_CONF, encoding="utf-8")
+    except configparser.Error:
+        pass
+    listed = {a["name"] for a in apps}
+    out = {sec: {k: v for k, v in (c[sec].items() if c.has_section(sec) else []) if k not in listed}
+           for sec in ("Hidden", "Shown", "Moved", "Renamed")}
+    for a in apps:
+        shown, section, label = rows[a["name"]]
+        if not shown and not a["default_hidden"]:
+            out["Hidden"][a["name"]] = None
+        if shown and a["default_hidden"]:
+            out["Shown"][a["name"]] = None
+        if section != a["default_section"]:
+            out["Moved"][a["name"]] = section
+        if label.strip() and label.strip() != a["name"]:
+            out["Renamed"][a["name"]] = label.strip()
+    os.makedirs(os.path.dirname(MENU_CONF), exist_ok=True)
+    with open(MENU_CONF, "w", encoding="utf-8") as fh:
+        fh.write("# Your changes to the Applications menu (KennyDE Preferences > Menu writes this;\n"
+                 "# kenny-menu applies it on top of KennyDE's own layout)\n")
+        for sec, items in out.items():
+            fh.write(f"\n[{sec}]\n")
+            for k, v in sorted(items.items()):
+                fh.write(f"{k}\n" if v is None else f"{k} = {v}\n")
 
 
 # --------------------------------------------------------------------------
@@ -1726,8 +1836,10 @@ class App(Gtk.Window):
         defapps = self._scroll(self.page_defapps())
         power = self._scroll(self.page_power())
         about = self._scroll(self.page_about())
+        menu = self._scroll(self.page_menu())
         for widget, name, title in [(appearance, "appearance", "Appearance"), (fonts, "fonts", "Fonts"),
-                                    (desktop, "desktop", "Desktop"), (windows, "windows", "Windows"),
+                                    (desktop, "desktop", "Desktop"), (menu, "menu", "Menu"),
+                                    (windows, "windows", "Windows"),
                                     (effects, "effects", "Effects"), (keys, "keyboard", "Keyboard"),
                                     (startup, "startup", "Startup"), (defapps, "defapps", "Default Apps"),
                                     (power, "power", "Power"), (about, "about", "About")]:
@@ -1763,6 +1875,8 @@ class App(Gtk.Window):
             "cursor": self.w_cursor.get_active_text(), "csize": int(self.w_csize.get_value()),
             "font": self.w_font.get_font(), "mono": self.w_mono.get_font(),
             "aa": self.w_aa.get_active(), "hint": self.w_hint.get_active_text(),
+            "scale": int(self.w_scale.get_value()),
+            "menu": tuple(sorted(self.menu_rows().items())),
             "rgba": self.w_rgba.get_active_text(), "menu_icons": int(self.w_menu_icons.get_value()),
             "menu_font": self.w_menu_font.get_font() if self.w_menu_font else None,
             "keys": [(r[0], r[1]) for r in self.keystore],
@@ -1783,6 +1897,8 @@ class App(Gtk.Window):
         v["glow-strength"] = round(self.w_glow_strength.get_value(), 2)
         if self.ob.present:
             v["desktops"] = int(self.w_desktops.get_value())
+            v["ob-rootmenu"] = self.w_rootmenu.get_active()
+            v["ob-rootlist"] = self.w_rootlist.get_active()
         if self.ob.present and self.w_obtheme is not None:
             v["obtheme"] = self.w_obtheme.get_active_text()
             for place, fb in self.w_obfonts.items():
@@ -1975,6 +2091,11 @@ class App(Gtk.Window):
             lab.set_selectable(True)
         p.add("Sample", self.sample_ui)
         p.add("", self.sample_mono)
+        self.w_scale = Gtk.SpinButton.new_with_range(75, 300, 5)
+        self.w_scale.set_value(round(self.xs.dpi() * 100 / 96 / 5) * 5)
+        self.w_scale.connect("output", lambda sb: sb.set_text(f"{int(sb.get_value())}%") or True)
+        p.add("Text size", self.w_scale, "Makes text bigger or smaller in every app: 100% is 96 DPI. "
+              "Try 125% or 150% on a high-resolution screen.")
         self.w_font.connect("font-set", self.preview_fonts)
         self.w_mono.connect("font-set", self.preview_fonts)
         self.preview_fonts()
@@ -2209,6 +2330,17 @@ class App(Gtk.Window):
             row.pack_start(Gtk.Label(label="Number of desktops"), False, False, 0)
             row.pack_start(self.w_desktops, False, False, 0)
             p.pack_start(row, False, False, 0)
+            lab = Gtk.Label(xalign=0, margin_top=10)
+            lab.set_markup("<b>Desktop clicks</b>")
+            p.pack_start(lab, False, False, 0)
+            self.w_rootmenu = Gtk.Switch(active=self.ob.root_click("Right"))
+            self.w_rootlist = Gtk.Switch(active=self.ob.root_click("Middle"))
+            for sw, text in ((self.w_rootmenu, "Right-click opens the desktop menu (edit it on the Menu page)"),
+                             (self.w_rootlist, "Middle-click opens the list of open windows")):
+                row = Gtk.Box(spacing=12)
+                row.pack_start(sw, False, False, 0)
+                row.pack_start(Gtk.Label(label=text, xalign=0, wrap=True), False, False, 0)
+                p.pack_start(row, False, False, 0)
         return p
 
     def _fill_walls(self, folder):
@@ -2272,6 +2404,11 @@ class App(Gtk.Window):
             n = stock_openbox()["desktops"]
             items.append(("Number of desktops", str(int(self.w_desktops.get_value())), str(n),
                           lambda: self.w_desktops.set_value(n)))
+            onoff = lambda b: "on" if b else "off"  # noqa: E731
+            items.append(("Right-click menu", onoff(self.w_rootmenu.get_active()), "on",
+                          lambda: self.w_rootmenu.set_active(True)))
+            items.append(("Middle-click window list", onoff(self.w_rootlist.get_active()), "on",
+                          lambda: self.w_rootlist.set_active(True)))
         return items
 
     def page_keys(self):
@@ -2337,6 +2474,87 @@ class App(Gtk.Window):
         p.add("", Gtk.Label(label="Apps you pick with \u201cOpen With\u201d in the file manager are kept too.",
                             xalign=0, wrap=True))
         return p
+
+    def page_menu(self):
+        p = Page("Menu", "What the Applications menu shows and where: hide apps, move them to another "
+                 "section, or give them a shorter name. Nothing is uninstalled.",
+                 [MENU_CONF], reset=lambda: self.reset_page("Menu", self.defaults_menu()))
+        self.menu_data = kenny_menu_list()
+        self.w_menu_rows = {}  # app name -> (switch, entry, section combo)
+        if self.menu_data is None:
+            p.add("", Gtk.Label(label="kenny-menu isn't installed (it comes with KennyDE).", xalign=0))
+            return p
+        sections = self.menu_data["sections"]
+        search = Gtk.SearchEntry(placeholder_text="Find an app", hexpand=True)
+        p.add("Find", search)
+        self.menu_expanders = []
+        for sec in sections:
+            apps = [a for a in self.menu_data["apps"] if a["section"] == sec["id"]]
+            if not apps:
+                continue
+            box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            box.get_style_context().add_class("frame")
+            for a in apps:
+                row = Gtk.Box(spacing=10, margin=4)
+                sw = Gtk.Switch(active=not a["hidden"], valign=Gtk.Align.CENTER)
+                sw.set_tooltip_text("Show in the menu")
+                ent = Gtk.Entry(text=a["label"], hexpand=True)
+                ent.set_tooltip_text(f"Name in the menu (the app is {a['name']})")
+                cb = Gtk.ComboBoxText()
+                for s2 in sections:
+                    cb.append(s2["id"], s2["title"])
+                cb.set_active_id(a["section"])
+                row.pack_start(sw, False, False, 0)
+                row.pack_start(ent, True, True, 0)
+                row.pack_start(cb, False, False, 0)
+                lr = Gtk.ListBoxRow(activatable=False)
+                lr.add(row)
+                lr.app_name = a["name"].lower() + " " + a["label"].lower()
+                box.add(lr)
+                self.w_menu_rows[a["name"]] = (sw, ent, cb)
+            ex = Gtk.Expander(label=f"{sec['title']} ({len(apps)})", expanded=False)
+            ex.add(box)
+            ex.box = box
+            p.pack_start(ex, False, False, 4)
+            self.menu_expanders.append(ex)
+
+        def filt(*_):
+            text = search.get_text().strip().lower()
+            for ex in self.menu_expanders:
+                n = 0
+                for lr in ex.box.get_children():
+                    vis = not text or text in lr.app_name
+                    lr.set_visible(vis)
+                    n += vis
+                ex.set_visible(n > 0)
+                if text:
+                    ex.set_expanded(True)
+        search.connect("search-changed", filt)
+        note = Gtk.Label(xalign=0, wrap=True, margin_top=6)
+        note.set_markup("<small>An app you move shows in its new section after Apply (when you open this page again). "
+                        "Hidden apps still run from a terminal or a dock launcher.</small>")
+        note.get_style_context().add_class("dim-label")
+        p.pack_start(note, False, False, 0)
+        return p
+
+    def menu_rows(self):
+        return {n: (sw.get_active(), cb.get_active_id(), ent.get_text()) for n, (sw, ent, cb) in self.w_menu_rows.items()}
+
+    def defaults_menu(self):
+        items = []
+        for a in (self.menu_data or {}).get("apps", []):
+            sw, ent, cb = self.w_menu_rows[a["name"]]
+            cur = (sw.get_active(), cb.get_active_id(), ent.get_text())
+            want = (not a["default_hidden"], a["default_section"], a["name"])
+            if cur != want:
+                def back(sw=sw, ent=ent, cb=cb, want=want):
+                    sw.set_active(want[0]); cb.set_active_id(want[1]); ent.set_text(want[2])
+                items.append((a["name"], self._menu_desc(cur), self._menu_desc(want), back))
+        return items
+
+    def _menu_desc(self, t):
+        titles = {s["id"]: s["title"] for s in self.menu_data["sections"]}
+        return ("shown" if t[0] else "hidden") + f", {titles.get(t[1], t[1])}" + (f", “{t[2]}”" if t[2] else "")
 
     def page_about(self):
         p = Page("About", "KennyDE, this computer, and where to get help.")
@@ -2601,6 +2819,7 @@ class App(Gtk.Window):
         items = [
             self._font_item("Interface font", self.w_font, d["font"], self.preview_fonts),
             self._font_item("Monospace font", self.w_mono, d["mono"], self.preview_fonts),
+            ("Text size", f"{int(self.w_scale.get_value())}%", "100%", lambda: self.w_scale.set_value(100)),
             ("Antialiasing", onoff(self.w_aa.get_active()), onoff(d["aa"]), lambda: self.w_aa.set_active(d["aa"])),
             ("Hinting", self.w_hint.get_active_text(), d["hint"], lambda: set_combo(self.w_hint, d["hint"])),
             ("Sub-pixel order", self.w_rgba.get_active_text(), d["rgba"], lambda: set_combo(self.w_rgba, d["rgba"])),
@@ -2716,6 +2935,13 @@ class App(Gtk.Window):
         if "hint" in ch and now["hint"]:
             xs.set("/Xft/Hinting", 0 if now["hint"] == "hintnone" else 1)
             xs.set("/Xft/HintStyle", now["hint"]); xs_changed = True
+        if "scale" in ch:
+            dpi = round(96 * now["scale"] / 100)
+            xs.set_dpi(dpi); xs_changed = True
+            # non-GTK apps (XTerm, Openbox's own text) read Xft.dpi
+            _edit_lines(XRESOURCES, lambda ln: re.match(r"\s*Xft\.dpi\s*:", ln), [f"Xft.dpi: {dpi}"])
+            if shutil.which("xrdb"):
+                subprocess.run(["xrdb", "-merge"], input=f"Xft.dpi: {dpi}\n", text=True, capture_output=True)
         if "menu_icons" in ch:
             self.icon_sizes = set_menu_icon_size(self.icon_sizes, now["menu_icons"])
             xs.set("/Gtk/IconSizes", self.icon_sizes); xs_changed = True
@@ -2732,7 +2958,7 @@ class App(Gtk.Window):
                 dock_restart |= self.gm.set("menu font", now["menu_font"])
 
         # ---- Openbox (rc.xml) ----
-        ob_keys = {"obtheme", "desktops", "keys"} | {k for k in now if k.startswith("ob:")}
+        ob_keys = {"obtheme", "desktops", "keys", "ob-rootmenu", "ob-rootlist"} | {k for k in now if k.startswith("ob:")}
         if self.ob.present and ch & ob_keys:
             if "obtheme" in ch and now.get("obtheme"):
                 self.ob.set_theme(now["obtheme"])
@@ -2741,6 +2967,10 @@ class App(Gtk.Window):
                     self.ob.set_font(place, pango_to_ob(now["ob:" + place]))
             if "desktops" in ch:
                 self.ob.set_desktops(now["desktops"])
+            if "ob-rootmenu" in ch:
+                self.ob.set_root_click("Right", "root-menu", now["ob-rootmenu"])
+            if "ob-rootlist" in ch:
+                self.ob.set_root_click("Middle", "client-list-combined-menu", now["ob-rootlist"])
             if "keys" in ch:
                 self.ob.set_keybinds(now["keys"])
             try:
@@ -2773,6 +3003,16 @@ class App(Gtk.Window):
                 done.append("compositor (" + self.pc.reload_or_start() + ")")
             except OSError as e:
                 self.status.set_text(f"Couldn't save picom settings: {e}")
+                return
+
+        # ---- applications menu (menu.conf, then kenny-menu rebuilds it) ----
+        if "menu" in ch and self.menu_data:
+            try:
+                write_menu_conf(self.menu_data["apps"], self.menu_rows())
+                subprocess.run(["kenny-menu"], capture_output=True, text=True, timeout=60)
+                done.append("menu")
+            except (OSError, subprocess.SubprocessError) as e:
+                self.status.set_text(f"Couldn't save the menu: {e}")
                 return
 
         # ---- power (xfconf: xfce4-power-manager) ----
