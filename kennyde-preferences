@@ -147,6 +147,21 @@ def read_xsd(path):
     return out
 
 
+def xsd_fix(values):
+    """Xft/DPI is in 1024ths for xsettingsd: drop -1/0, scale a plain 96 (else text is invisible)."""
+    dpi = values.get("Xft/DPI")
+    if dpi is not None:
+        try:
+            n = int(dpi)
+        except ValueError:
+            n = 0
+        if n <= 0:
+            del values["Xft/DPI"]
+        elif n < 1024 * 10:
+            values["Xft/DPI"] = str(n * 1024)
+    return values
+
+
 def xsd_unquote(v):
     if len(v) >= 2 and v[0] == v[-1] == '"':
         return v[1:-1].replace('\\"', '"').replace("\\\\", "\\")
@@ -193,6 +208,7 @@ class XSettings:
             # KennyDE's file under yours: what xsettingsd shows apps
             self.xsd = read_xsd(system_config("xsettingsd", "xsettingsd.conf"))
             self.xsd.update(read_xsd(XSD_USER))
+            xsd_fix(self.xsd)
         self.ini = configparser.ConfigParser(interpolation=None, strict=False)
         self.ini.optionxform = str
         self.ini.read(GTK3_INI, encoding="utf-8")
