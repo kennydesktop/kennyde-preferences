@@ -2608,7 +2608,7 @@ class App(Gtk.Window):
         self.menu_secs = [dict(sc, subs=[dict(b) for b in sc.get("subs", [])]) for sc in sections]
         self.menu_section_expanders = {}
         head = Gtk.Label(xalign=0, margin_top=4)
-        head.set_markup("<span size='large'><b>Applications menu</b></span>")
+        head.set_markup("<span size='large'><b>Applications menu</b></span>  (Cairo-Dock)")
         p.pack_start(head, False, False, 0)
         sec_ex = Gtk.Expander(label="Sections and sub-menus", expanded=False)
         sec_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=4)
@@ -2720,7 +2720,7 @@ class App(Gtk.Window):
     # ---- desktop right-click menu ----
     def _page_menu_desktop(self, p):
         head = Gtk.Label(xalign=0, margin_top=18)
-        head.set_markup("<span size='large'><b>Desktop right-click menu</b></span>")
+        head.set_markup("<span size='large'><b>Desktop right-click menu</b></span>  (Openbox)")
         p.pack_start(head, False, False, 0)
         self.ob_mode = ob_menu_mode()
         self.quick = quick_items()
