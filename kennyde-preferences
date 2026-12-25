@@ -1172,6 +1172,110 @@ def write_menu_conf(apps, rows, secs=None):
 
 
 # --------------------------------------------------------------------------
+# desktop right-click menu (Openbox menu.xml): Quick menu, same as the Applications
+# menu (kenny-obmenu), obmenu-generator, or your own file left alone
+# --------------------------------------------------------------------------
+
+OB_MENU = os.path.join(CONFIG, "openbox", "menu.xml")
+QUICK_MENU = os.path.join(CONFIG, "kennyde", "quick-menu.json")
+QUICK_MARK = "kennyde-quick-menu"
+QUICK_ROLES = [("browser", "Web Browser"), ("terminal", "Terminal"), ("files", "Files"), ("email", "Email"),
+               ("editor", "Text Editor"), ("images", "Images"), ("music", "Music"), ("video", "Video"),
+               ("pdf", "PDF Viewer"), ("archives", "Archives")]
+QUICK_ACTIONS = [("lock", "Lock Screen"), ("reconfigure", "Reload Openbox"), ("exit", "Log Out")]
+QUICK_DEFAULT = [
+    {"type": "role", "value": "browser", "label": "Web Browser"},
+    {"type": "role", "value": "terminal", "label": "Terminal"},
+    {"type": "role", "value": "files", "label": "Files"},
+    {"type": "role", "value": "email", "label": "Email"},
+    {"type": "role", "value": "editor", "label": "Text Editor"},
+    {"type": "separator"},
+    {"type": "command", "value": "kennyde-preferences", "label": "KennyDE Preferences"},
+    {"type": "command", "value": "kenny-dock-settings", "label": "Dock Settings"},
+    {"type": "separator"},
+    {"type": "action", "value": "lock", "label": "Lock Screen"},
+    {"type": "action", "value": "exit", "label": "Log Out"},
+]
+
+
+def ob_menu_mode():
+    """How the right-click menu is made now: quick, apps (kenny-obmenu), obmenu (obmenu-generator),
+    or custom (a menu.xml of your own)."""
+    path = OB_MENU if os.path.isfile(OB_MENU) else system_config("openbox", "menu.xml")
+    try:
+        text = open(path, encoding="utf-8").read() if path else ""
+    except OSError:
+        return "custom"
+    if QUICK_MARK in text:
+        return "quick"
+    m = re.search(r'<menu\b[^>]*\bid="root-menu"[^>]*\bexecute="([^"]*)"', text) or \
+        re.search(r'<menu\b[^>]*\bexecute="([^"]*)"[^>]*\bid="root-menu"', text)
+    if m and "kenny-obmenu" in m.group(1):
+        return "apps"
+    if m and "obmenu-generator" in m.group(1):
+        return "obmenu"
+    return "custom" if text else "quick"
+
+
+def quick_items():
+    try:
+        items = json.load(open(QUICK_MENU, encoding="utf-8"))
+        if isinstance(items, list):
+            return [dict(i) for i in items if isinstance(i, dict) and i.get("type")]
+    except (OSError, ValueError):
+        pass
+    return [dict(i) for i in QUICK_DEFAULT]
+
+
+def _quick_item_xml(it):
+    from xml.sax.saxutils import escape, quoteattr
+    if it["type"] == "separator":
+        return "    <separator/>"
+    label = quoteattr(it.get("label") or "?")
+    v = it.get("value", "")
+    if it["type"] == "action" and v == "exit":
+        act = '<action name="Exit"><prompt>yes</prompt></action>'
+    elif it["type"] == "action" and v == "reconfigure":
+        act = '<action name="Reconfigure"/>'
+    else:
+        cmd = {"role": f"kenny-open {v}", "app": f"gtk-launch {v[:-8] if v.endswith('.desktop') else v}",
+               "action": f"kenny-open {v}"}.get(it["type"], v)
+        act = f'<action name="Execute"><command>{escape(cmd)}</command></action>'
+    return f"    <item label={label}>{act}</item>"
+
+
+def write_ob_menu(mode, items):
+    """Write ~/.config/openbox/menu.xml for this mode (a menu.xml of your own is backed up once)."""
+    if mode == "custom":
+        return
+    os.makedirs(os.path.dirname(OB_MENU), exist_ok=True)
+    if os.path.isfile(OB_MENU) and not os.path.exists(OB_MENU + ".before-kennyde"):
+        try:
+            ours = "KennyDE Preferences > Menu writes" in open(OB_MENU, encoding="utf-8").read()
+        except OSError:
+            ours = True
+        if not ours:  # yours (or obmenu-generator's): keep a copy the first time it is replaced
+            shutil.copy2(OB_MENU, OB_MENU + ".before-kennyde")
+    head = '<?xml version="1.0" encoding="UTF-8"?>\n'
+    if mode == "quick":
+        body = "\n".join(_quick_item_xml(i) for i in items)
+        text = (head + f"<!-- KennyDE desktop right-click menu: the Quick menu ({QUICK_MARK}).\n"
+                "     KennyDE Preferences > Menu writes this file (your list is in ~/.config/kennyde/quick-menu.json). -->\n"
+                '<openbox_menu xmlns="http://openbox.org/3.4/menu">\n  <menu id="root-menu" label="KennyDE">\n'
+                + body + "\n  </menu>\n</openbox_menu>\n")
+        os.makedirs(os.path.dirname(QUICK_MENU), exist_ok=True)
+        with open(QUICK_MENU, "w", encoding="utf-8") as fh:
+            json.dump(items, fh, indent=1)
+    else:
+        cmd = "kenny-obmenu" if mode == "apps" else "obmenu-generator -i"
+        text = (head + "<!-- KennyDE desktop right-click menu (KennyDE Preferences > Menu writes this file) -->\n"
+                '<openbox_menu xmlns="http://openbox.org/3.4/menu">\n'
+                f'  <menu id="root-menu" label="KennyDE" execute="{cmd}" />\n</openbox_menu>\n')
+    with open(OB_MENU, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+# --------------------------------------------------------------------------
 # about
 # --------------------------------------------------------------------------
 
@@ -1891,6 +1995,7 @@ class App(Gtk.Window):
             "scale": int(self.w_scale.get_value()),
             "menu": tuple(sorted(self.menu_rows().items())),
             "menu-sections": self.menu_sections_state(),
+            "obmenu": (self.ob_mode_now(), json.dumps(getattr(self, "quick", []))) if getattr(self, "w_obmode", None) else None,
             "rgba": self.w_rgba.get_active_text(), "menu_icons": int(self.w_menu_icons.get_value()),
             "menu_font": self.w_menu_font.get_font() if self.w_menu_font else None,
             "keys": [(r[0], r[1]) for r in self.keystore],
@@ -2490,9 +2595,9 @@ class App(Gtk.Window):
         return p
 
     def page_menu(self):
-        p = Page("Menu", "What the Applications menu shows and where: hide apps, move them to another "
-                 "section, or give them a shorter name. Nothing is uninstalled.",
-                 [MENU_CONF], reset=lambda: self.reset_page("Menu", self.defaults_menu()))
+        p = Page("Menu", "The Applications menu (what it shows and where: hide apps, move them, rename them; "
+                 "nothing is uninstalled) and the menu you get by right-clicking the desktop.",
+                 [MENU_CONF, OB_MENU], reset=lambda: self.reset_page("Menu", self.defaults_menu()))
         self.menu_data = kenny_menu_list()
         self.w_menu_rows = {}  # app name -> (switch, entry, section combo)
         if self.menu_data is None:
@@ -2502,6 +2607,9 @@ class App(Gtk.Window):
         # your working copy of the sections (names, icons, the ones you add)
         self.menu_secs = [dict(sc, subs=[dict(b) for b in sc.get("subs", [])]) for sc in sections]
         self.menu_section_expanders = {}
+        head = Gtk.Label(xalign=0, margin_top=4)
+        head.set_markup("<span size='large'><b>Applications menu</b></span>")
+        p.pack_start(head, False, False, 0)
         sec_ex = Gtk.Expander(label="Sections and sub-menus", expanded=False)
         sec_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=4)
         self.menu_sec_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -2606,7 +2714,192 @@ class App(Gtk.Window):
                         "Hidden apps still run from a terminal or a dock launcher.</small>")
         note.get_style_context().add_class("dim-label")
         p.pack_start(note, False, False, 0)
+        self._page_menu_desktop(p)
         return p
+
+    # ---- desktop right-click menu ----
+    def _page_menu_desktop(self, p):
+        head = Gtk.Label(xalign=0, margin_top=18)
+        head.set_markup("<span size='large'><b>Desktop right-click menu</b></span>")
+        p.pack_start(head, False, False, 0)
+        self.ob_mode = ob_menu_mode()
+        self.quick = quick_items()
+        self.w_obmode = {}
+        if not self.ob.present:
+            p.pack_start(Gtk.Label(label="Openbox isn't set up for this account.", xalign=0), False, False, 0)
+            return
+        # the same switch as on the Desktop page (they move together)
+        sw = Gtk.Switch(active=self.w_rootmenu.get_active(), valign=Gtk.Align.CENTER)
+        sw.bind_property("active", self.w_rootmenu, "active", GObject.BindingFlags.BIDIRECTIONAL)
+        srow = Gtk.Box(spacing=12, margin_top=4)
+        srow.pack_start(sw, False, False, 0)
+        srow.pack_start(Gtk.Label(label="Right-clicking the desktop opens a menu", xalign=0), False, False, 0)
+        p.pack_start(srow, False, False, 0)
+        rev = Gtk.Revealer(reveal_child=sw.get_active())
+        sw.bind_property("active", rev, "reveal-child", GObject.BindingFlags.DEFAULT)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rev.add(box)
+        p.pack_start(rev, False, False, 0)
+        choices = [("quick", "Quick menu", "your most-used things: default apps, settings, lock and log out"),
+                   ("apps", "Same as the Applications menu", "your sections and apps, with the changes above")]
+        if shutil.which("obmenu-generator"):
+            choices.append(("obmenu", "All apps (obmenu-generator)", "obmenu-generator's own list of every app"))
+        if self.ob_mode == "custom":
+            choices.append(("custom", "Your own menu.xml", "leave ~/.config/openbox/menu.xml as it is"))
+        group = None
+        for mode, title, sub in choices:
+            rb = Gtk.RadioButton.new_from_widget(group)
+            group = group or rb
+            lab = Gtk.Label(xalign=0, wrap=True)
+            lab.set_markup(f"<b>{GLib.markup_escape_text(title)}</b>  <small>{GLib.markup_escape_text(sub)}</small>")
+            rb.add(lab)
+            rb.set_active(mode == self.ob_mode)
+            box.pack_start(rb, False, False, 0)
+            self.w_obmode[mode] = rb
+        # the Quick menu's list
+        self.quick_rev = Gtk.Revealer(reveal_child=self.ob_mode == "quick")
+        qbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=24, margin_top=4)
+        self.quick_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.quick_list.get_style_context().add_class("frame")
+        qbox.pack_start(self.quick_list, False, False, 0)
+        add = Gtk.MenuButton(label="Add…", halign=Gtk.Align.START)
+        menu = Gtk.Menu()
+        roles = Gtk.MenuItem(label="A default app")
+        rmenu = Gtk.Menu()
+        for v, lab in QUICK_ROLES:
+            mi = Gtk.MenuItem(label=lab)
+            mi.connect("activate", lambda _m, v=v, lab=lab: self._quick_add({"type": "role", "value": v, "label": lab}))
+            rmenu.append(mi)
+        roles.set_submenu(rmenu)
+        menu.append(roles)
+        for lab, fn in (("An app…", self._quick_add_app), ("A command…", self._quick_add_command)):
+            mi = Gtk.MenuItem(label=lab)
+            mi.connect("activate", lambda _m, fn=fn: fn())
+            menu.append(mi)
+        menu.append(Gtk.SeparatorMenuItem())
+        for v, lab in QUICK_ACTIONS:
+            mi = Gtk.MenuItem(label=lab)
+            mi.connect("activate", lambda _m, v=v, lab=lab: self._quick_add({"type": "action", "value": v, "label": lab}))
+            menu.append(mi)
+        mi = Gtk.MenuItem(label="Separator")
+        mi.connect("activate", lambda *_: self._quick_add({"type": "separator"}))
+        menu.append(mi)
+        menu.show_all()
+        add.set_popup(menu)
+        btns = Gtk.Box(spacing=8)
+        btns.pack_start(add, False, False, 0)
+        reset = Gtk.Button(label="KennyDE's list")
+        reset.set_tooltip_text("Start again from KennyDE's Quick menu")
+        reset.connect("clicked", lambda *_: (self.quick.clear(), self.quick.extend(dict(i) for i in QUICK_DEFAULT),
+                                             self._quick_fill()))
+        btns.pack_start(reset, False, False, 0)
+        qbox.pack_start(btns, False, False, 0)
+        hint = Gtk.Label(xalign=0, wrap=True)
+        hint.set_markup("<small>A default app opens whatever you picked on the Default Apps page.</small>")
+        hint.get_style_context().add_class("dim-label")
+        qbox.pack_start(hint, False, False, 0)
+        self.quick_rev.add(qbox)
+        box.pack_start(self.quick_rev, False, False, 0)
+        for mode, rb in self.w_obmode.items():
+            rb.connect("toggled", lambda *_: self.quick_rev.set_reveal_child(self.ob_mode_now() == "quick"))
+        self._quick_fill()
+
+    def ob_mode_now(self):
+        return next((m for m, rb in self.w_obmode.items() if rb.get_active()), self.ob_mode)
+
+    def _quick_desc(self, it):
+        t, v = it["type"], it.get("value", "")
+        if t == "role":
+            what = {"browser": "web browser", "files": "file manager", "email": "email app", "editor": "text editor",
+                    "images": "image viewer", "music": "music player", "video": "video player", "pdf": "PDF viewer",
+                    "archives": "archive manager"}.get(v, v)
+            return "your default " + what
+        if t == "app":
+            try:
+                a = Gio.DesktopAppInfo.new(v)
+            except TypeError:
+                a = None
+            return "app: " + (a.get_display_name() if a else v)
+        if t == "action":
+            return dict(QUICK_ACTIONS).get(v, v)
+        return "command: " + v
+
+    def _quick_fill(self):
+        lb = self.quick_list
+        for r in lb.get_children():
+            lb.remove(r)
+        for i, it in enumerate(self.quick):
+            row = Gtk.Box(spacing=8, margin=4)
+            if it["type"] == "separator":
+                row.pack_start(Gtk.Separator(valign=Gtk.Align.CENTER), True, True, 0)
+            else:
+                ent = Gtk.Entry(text=it.get("label", ""), hexpand=True)
+                ent.connect("changed", lambda e, it=it: it.__setitem__("label", e.get_text()))
+                row.pack_start(ent, True, True, 0)
+                d = Gtk.Label(label=self._quick_desc(it), xalign=0, width_chars=26, ellipsize=Pango.EllipsizeMode.END)
+                d.get_style_context().add_class("dim-label")
+                row.pack_start(d, False, False, 0)
+            for icon, tip, fn in (("go-up-symbolic", "Move up", lambda i=i: self._quick_move(i, -1)),
+                                  ("go-down-symbolic", "Move down", lambda i=i: self._quick_move(i, 1)),
+                                  ("user-trash-symbolic", "Remove", lambda i=i: self._quick_remove(i))):
+                b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+                b.set_tooltip_text(tip)
+                b.connect("clicked", lambda _b, fn=fn: fn())
+                row.pack_start(b, False, False, 0)
+            lr = Gtk.ListBoxRow(activatable=False)
+            lr.add(row)
+            lb.add(lr)
+        lb.show_all()
+
+    def _quick_move(self, i, d):
+        j = i + d
+        if 0 <= j < len(self.quick):
+            self.quick[i], self.quick[j] = self.quick[j], self.quick[i]
+            self._quick_fill()
+
+    def _quick_remove(self, i):
+        del self.quick[i]
+        self._quick_fill()
+
+    def _quick_add(self, it):
+        self.quick.append(it)
+        self._quick_fill()
+
+    def _quick_add_app(self):
+        dlg = Gtk.Dialog(title="Add an app", transient_for=self, modal=True)
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Add", Gtk.ResponseType.OK)
+        cb = Gtk.ComboBoxText(margin=12)
+        apps = sorted((a for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id()),
+                      key=lambda a: a.get_display_name().lower())
+        for a in apps:
+            cb.append(a.get_id(), a.get_display_name())
+        cb.set_active(0)
+        dlg.get_content_area().add(cb)
+        dlg.show_all()
+        ok = dlg.run() == Gtk.ResponseType.OK
+        aid, name = cb.get_active_id(), cb.get_active_text()
+        dlg.destroy()
+        if ok and aid:
+            self._quick_add({"type": "app", "value": aid, "label": name})
+
+    def _quick_add_command(self):
+        dlg = Gtk.Dialog(title="Add a command", transient_for=self, modal=True)
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Add", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8, margin=12)
+        name, cmd = Gtk.Entry(hexpand=True), Gtk.Entry(activates_default=True, hexpand=True)
+        for i, (lab, w) in enumerate((("Name", name), ("Command", cmd))):
+            grid.attach(Gtk.Label(label=lab, xalign=1), 0, i, 1, 1)
+            grid.attach(w, 1, i, 1, 1)
+        dlg.get_content_area().add(grid)
+        dlg.show_all()
+        ok = dlg.run() == Gtk.ResponseType.OK
+        n, c = name.get_text().strip(), cmd.get_text().strip()
+        dlg.destroy()
+        if ok and c:
+            self._quick_add({"type": "command", "value": c, "label": n or c})
 
     # ---- sections and sub-menus ----
     def _menu_places(self):
@@ -3232,6 +3525,18 @@ class App(Gtk.Window):
                 done.append("menu")
             except (OSError, subprocess.SubprocessError) as e:
                 self.status.set_text(f"Couldn't save the menu: {e}")
+                return
+
+        # ---- desktop right-click menu (menu.xml) ----
+        if "obmenu" in ch and now["obmenu"]:
+            mode = now["obmenu"][0]
+            try:
+                write_ob_menu(mode, self.quick)
+                if mode != "custom":
+                    reconfigure_openbox()
+                    done.append("desktop menu")
+            except OSError as e:
+                self.status.set_text(f"Couldn't save the desktop menu: {e}")
                 return
 
         # ---- power (xfconf: xfce4-power-manager) ----
