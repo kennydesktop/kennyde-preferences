@@ -1126,7 +1126,7 @@ def kenny_menu_list():
         return None
 
 
-def write_menu_conf(apps, rows):
+def write_menu_conf(apps, rows, secs=None):
     """Your changes only (what differs from KennyDE's layout); entries for apps that aren't
     installed right now are kept, so they come back as you left them."""
     c = configparser.ConfigParser(allow_no_value=True, delimiters=("=",), interpolation=None, strict=False)
@@ -1138,6 +1138,18 @@ def write_menu_conf(apps, rows):
     listed = {a["name"] for a in apps}
     out = {sec: {k: v for k, v in (c[sec].items() if c.has_section(sec) else []) if k not in listed}
            for sec in ("Hidden", "Shown", "Moved", "Renamed")}
+    # sections and sub-menus: yours, and KennyDE's ones you renamed (or gave another icon)
+    if secs is None:
+        for sec in ("Sections", "Submenus"):
+            out[sec] = dict(c[sec]) if c.has_section(sec) else {}
+    else:
+        out["Sections"], out["Submenus"] = {}, {}
+        for sc in secs:
+            if not sc["builtin"] or sc["title"] != sc["default_title"] or sc["icon"] != sc["default_icon"]:
+                out["Sections"][sc["id"]] = f"{sc['title']}|{sc['icon']}"
+            for b in sc["subs"]:
+                if not b["builtin"] or b["title"] != b["default_title"] or b["icon"] != b["default_icon"]:
+                    out["Submenus"][f"{sc['id']}/{b['id']}"] = f"{b['title']}|{b['icon']}"
     for a in apps:
         shown, section, label = rows[a["name"]]
         default = a["default_section"] + (f"/{a['default_sub']}" if a.get("default_sub") else "")
@@ -1155,7 +1167,7 @@ def write_menu_conf(apps, rows):
                  "# kenny-menu applies it on top of KennyDE's own layout)\n")
         for sec, items in out.items():
             fh.write(f"\n[{sec}]\n")
-            for k, v in sorted(items.items()):
+            for k, v in (items.items() if sec in ("Sections", "Submenus") else sorted(items.items())):  # sections: your order
                 fh.write(f"{k}\n" if v is None else f"{k} = {v}\n")
 
 
@@ -1878,6 +1890,7 @@ class App(Gtk.Window):
             "aa": self.w_aa.get_active(), "hint": self.w_hint.get_active_text(),
             "scale": int(self.w_scale.get_value()),
             "menu": tuple(sorted(self.menu_rows().items())),
+            "menu-sections": self.menu_sections_state(),
             "rgba": self.w_rgba.get_active_text(), "menu_icons": int(self.w_menu_icons.get_value()),
             "menu_font": self.w_menu_font.get_font() if self.w_menu_font else None,
             "keys": [(r[0], r[1]) for r in self.keystore],
@@ -2486,14 +2499,35 @@ class App(Gtk.Window):
             p.add("", Gtk.Label(label="kenny-menu isn't installed (it comes with KennyDE).", xalign=0))
             return p
         sections = self.menu_data["sections"]
-        search = Gtk.SearchEntry(placeholder_text="Find an app", hexpand=True)
-        p.add("Find", search)
+        # your working copy of the sections (names, icons, the ones you add)
+        self.menu_secs = [dict(sc, subs=[dict(b) for b in sc.get("subs", [])]) for sc in sections]
+        self.menu_section_expanders = {}
+        sec_ex = Gtk.Expander(label="Sections and sub-menus", expanded=False)
+        sec_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=4)
+        self.menu_sec_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.menu_sec_list.get_style_context().add_class("frame")
+        sec_box.pack_start(self.menu_sec_list, False, False, 0)
+        btns = Gtk.Box(spacing=8)
+        b_add = Gtk.Button(label="Add section…")
+        b_add.connect("clicked", lambda *_: self._menu_add(sub=False))
+        b_sub = Gtk.Button(label="Add sub-menu…")
+        b_sub.connect("clicked", lambda *_: self._menu_add(sub=True))
+        btns.pack_start(b_add, False, False, 0)
+        btns.pack_start(b_sub, False, False, 0)
+        sec_box.pack_start(btns, False, False, 0)
+        hint = Gtk.Label(xalign=0, wrap=True)
+        hint.set_markup("<small>Rename any section or sub-menu, or change its icon (an icon name from your icon theme). "
+                        "Sections you add come after KennyDE's; move apps into them with the menus below. "
+                        "A new section shows here below once it has apps (after Apply).</small>")
+        hint.get_style_context().add_class("dim-label")
+        sec_box.pack_start(hint, False, False, 0)
+        sec_ex.add(sec_box)
+        p.pack_start(sec_ex, False, False, 4)
+        self._menu_fill_sections()
+        search = Gtk.SearchEntry(placeholder_text="Find an app", hexpand=True, margin_top=8)
+        p.pack_start(search, False, False, 0)
         self.menu_expanders = []
-        # every place an app can go: a section, or a sub-menu inside one ("Internet › Remmina")
-        places = []
-        for s2 in sections:
-            places.append((s2["id"], s2["title"]))
-            places += [(f"{s2['id']}/{b['id']}", f"{s2['title']} › {b['title']}") for b in s2.get("subs", [])]
+        places = self._menu_places()
         where = lambda a: a["section"] + (f"/{a['sub']}" if a.get("sub") else "")  # noqa: E731
         self.menu_where_default = {a["name"]: a["default_section"] + (f"/{a['default_sub']}" if a.get("default_sub") else "")
                                    for a in self.menu_data["apps"]}
@@ -2538,6 +2572,8 @@ class App(Gtk.Window):
                     box.add(lr)
                     self.w_menu_rows[a["name"]] = (sw, ent, cb)
             ex = Gtk.Expander(label=f"{sec['title']} ({len(apps)})", expanded=False)
+            ex.sec_id, ex.count = sec["id"], len(apps)
+            self.menu_section_expanders[sec["id"]] = ex
             ex.add(box)
             ex.box = box
             p.pack_start(ex, False, False, 4)
@@ -2572,11 +2608,144 @@ class App(Gtk.Window):
         p.pack_start(note, False, False, 0)
         return p
 
+    # ---- sections and sub-menus ----
+    def _menu_places(self):
+        """Every place an app can go: a section, or a sub-menu inside one ("Internet › Remmina")."""
+        out = []
+        for sc in self.menu_secs:
+            out.append((sc["id"], sc["title"]))
+            out += [(f"{sc['id']}/{b['id']}", f"{sc['title']} › {b['title']}") for b in sc["subs"]]
+        return out
+
+    def _menu_refresh_places(self):
+        """Section names changed or one was added/removed: update every app's menu of places."""
+        places = self._menu_places()
+        ids = {pid for pid, _ in places}
+        for name, (sw, ent, cb) in self.w_menu_rows.items():
+            cur = cb.get_active_id()
+            if cur not in ids:  # its section was removed: back to where KennyDE puts it
+                cur = self.menu_where_default.get(name)
+            cb.remove_all()
+            for pid, ptitle in places:
+                cb.append(pid, ptitle)
+            cb.set_active_id(cur)
+        for sc in self.menu_secs:
+            ex = self.menu_section_expanders.get(sc["id"])
+            if ex is not None:
+                ex.set_label(f"{sc['title']} ({ex.count})")
+
+    def _menu_fill_sections(self):
+        lb = self.menu_sec_list
+        for r in lb.get_children():
+            lb.remove(r)
+
+        def entry_row(item, indent, removable, on_remove, with_icon=True):
+            row = Gtk.Box(spacing=8, margin=4, margin_start=4 + indent)
+            img = Gtk.Image.new_from_icon_name(item.get("icon") or "folder", Gtk.IconSize.MENU)
+            row.pack_start(img, False, False, 0)
+            t = Gtk.Entry(text=item["title"], hexpand=True)
+            t.set_tooltip_text("Name" + ("" if not item["builtin"] else f" (KennyDE: {item['default_title']})"))
+            row.pack_start(t, True, True, 0)
+
+            def changed(*_):
+                item["title"] = t.get_text().strip() or item["default_title"]
+                self._menu_refresh_soon()
+            t.connect("changed", changed)
+            if with_icon:
+                ic = Gtk.Entry(text=item.get("icon", ""), width_chars=18)
+                ic.set_tooltip_text("Icon name")
+
+                def icon_changed(*_):
+                    item["icon"] = ic.get_text().strip() or item["default_icon"]
+                    img.set_from_icon_name(item["icon"], Gtk.IconSize.MENU)
+                ic.connect("changed", icon_changed)
+                row.pack_start(ic, False, False, 0)
+            if removable:
+                rm = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
+                rm.set_tooltip_text("Remove (its apps go back where KennyDE puts them)")
+                rm.connect("clicked", lambda *_: on_remove())
+                row.pack_start(rm, False, False, 0)
+            lr = Gtk.ListBoxRow(activatable=False)
+            lr.add(row)
+            lb.add(lr)
+
+        for sc in self.menu_secs:
+            entry_row(sc, 0, not sc["builtin"], lambda sc=sc: self._menu_remove(sc, None))
+            for b in sc["subs"]:
+                entry_row(b, 28, not b["builtin"], lambda sc=sc, b=b: self._menu_remove(sc, b))
+        lb.show_all()
+
+    def _menu_refresh_soon(self):
+        if getattr(self, "_menu_refresh_id", 0):
+            return
+
+        def go():
+            self._menu_refresh_id = 0
+            self._menu_refresh_places()
+            return False
+        self._menu_refresh_id = GLib.timeout_add(400, go)
+
+    def _menu_remove(self, sc, sub):
+        if sub is None:
+            self.menu_secs.remove(sc)
+        else:
+            sc["subs"].remove(sub)
+        self._menu_fill_sections()
+        self._menu_refresh_places()
+
+    def _menu_add(self, sub):
+        dlg = Gtk.Dialog(title="Add a sub-menu" if sub else "Add a section", transient_for=self, modal=True)
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Add", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8, margin=12)
+        name = Gtk.Entry(activates_default=True, hexpand=True)
+        icon = Gtk.Entry(text="folder")
+        parent = Gtk.ComboBoxText()
+        for sc in self.menu_secs:
+            parent.append(sc["id"], sc["title"])
+        parent.set_active(0)
+        rows = [("Name", name), ("Icon", icon)] + ([("In section", parent)] if sub else [])
+        for i, (lab, w) in enumerate(rows):
+            grid.attach(Gtk.Label(label=lab, xalign=1), 0, i, 1, 1)
+            grid.attach(w, 1, i, 1, 1)
+        dlg.get_content_area().add(grid)
+        dlg.show_all()
+        ok = dlg.run() == Gtk.ResponseType.OK
+        title, ic, pid = name.get_text().strip(), icon.get_text().strip() or "folder", parent.get_active_id()
+        dlg.destroy()
+        if not ok or not title:
+            return
+        base = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "section"
+        item = {"title": title, "icon": ic, "builtin": False, "default_title": title, "default_icon": ic}
+        if sub:
+            sc = next(x for x in self.menu_secs if x["id"] == pid)
+            taken = {b["id"] for b in sc["subs"]}
+            sid = base if base not in taken else next(f"{base}-{n}" for n in range(2, 99) if f"{base}-{n}" not in taken)
+            sc["subs"].append(dict(item, id=sid))
+        else:
+            taken = {x["id"] for x in self.menu_secs}
+            sid = f"my-{base}"
+            sid = sid if sid not in taken else next(f"{sid}-{n}" for n in range(2, 99) if f"{sid}-{n}" not in taken)
+            at = next((k for k, x in enumerate(self.menu_secs) if x["id"] == "vms"), len(self.menu_secs))
+            self.menu_secs.insert(at, dict(item, id=sid, subs=[]))
+        self._menu_fill_sections()
+        self._menu_refresh_places()
+
+    def menu_sections_state(self):
+        return tuple((sc["id"], sc["title"], sc["icon"], tuple((b["id"], b["title"], b["icon"]) for b in sc["subs"]))
+                     for sc in getattr(self, "menu_secs", []))
+
     def menu_rows(self):
         return {n: (sw.get_active(), cb.get_active_id(), ent.get_text()) for n, (sw, ent, cb) in self.w_menu_rows.items()}
 
     def defaults_menu(self):
         items = []
+        changed = [sc["title"] for sc in getattr(self, "menu_secs", [])
+                   if not sc["builtin"] or sc["title"] != sc["default_title"] or sc["icon"] != sc["default_icon"]
+                   or any(not b["builtin"] or b["title"] != b["default_title"] or b["icon"] != b["default_icon"] for b in sc["subs"])]
+        if changed:
+            items.append(("Sections", ", ".join(changed), "KennyDE's sections", self._menu_reset_sections))
         for a in (self.menu_data or {}).get("apps", []):
             sw, ent, cb = self.w_menu_rows[a["name"]]
             cur = (sw.get_active(), cb.get_active_id(), ent.get_text())
@@ -2586,6 +2755,17 @@ class App(Gtk.Window):
                     sw.set_active(want[0]); cb.set_active_id(want[1]); ent.set_text(want[2])
                 items.append((a["name"], self._menu_desc(cur), self._menu_desc(want), back))
         return items
+
+    def _menu_reset_sections(self):
+        builtin = [sc for sc in self.menu_secs if sc["builtin"]]
+        for sc in builtin:
+            sc["title"], sc["icon"] = sc["default_title"], sc["default_icon"]
+            sc["subs"] = [b for b in sc["subs"] if b["builtin"]]
+            for b in sc["subs"]:
+                b["title"], b["icon"] = b["default_title"], b["default_icon"]
+        self.menu_secs = builtin
+        self._menu_fill_sections()
+        self._menu_refresh_places()
 
     def _menu_desc(self, t):
         titles = {}
@@ -3045,9 +3225,9 @@ class App(Gtk.Window):
                 return
 
         # ---- applications menu (menu.conf, then kenny-menu rebuilds it) ----
-        if "menu" in ch and self.menu_data:
+        if ("menu" in ch or "menu-sections" in ch) and self.menu_data:
             try:
-                write_menu_conf(self.menu_data["apps"], self.menu_rows())
+                write_menu_conf(self.menu_data["apps"], self.menu_rows(), self.menu_secs)
                 subprocess.run(["kenny-menu"], capture_output=True, text=True, timeout=60)
                 done.append("menu")
             except (OSError, subprocess.SubprocessError) as e:
