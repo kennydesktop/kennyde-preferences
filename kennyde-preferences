@@ -1140,11 +1140,12 @@ def write_menu_conf(apps, rows):
            for sec in ("Hidden", "Shown", "Moved", "Renamed")}
     for a in apps:
         shown, section, label = rows[a["name"]]
+        default = a["default_section"] + (f"/{a['default_sub']}" if a.get("default_sub") else "")
         if not shown and not a["default_hidden"]:
             out["Hidden"][a["name"]] = None
         if shown and a["default_hidden"]:
             out["Shown"][a["name"]] = None
-        if section != a["default_section"]:
+        if section != default:
             out["Moved"][a["name"]] = section
         if label.strip() and label.strip() != a["name"]:
             out["Renamed"][a["name"]] = label.strip()
@@ -2488,30 +2489,54 @@ class App(Gtk.Window):
         search = Gtk.SearchEntry(placeholder_text="Find an app", hexpand=True)
         p.add("Find", search)
         self.menu_expanders = []
+        # every place an app can go: a section, or a sub-menu inside one ("Internet › Remmina")
+        places = []
+        for s2 in sections:
+            places.append((s2["id"], s2["title"]))
+            places += [(f"{s2['id']}/{b['id']}", f"{s2['title']} › {b['title']}") for b in s2.get("subs", [])]
+        where = lambda a: a["section"] + (f"/{a['sub']}" if a.get("sub") else "")  # noqa: E731
+        self.menu_where_default = {a["name"]: a["default_section"] + (f"/{a['default_sub']}" if a.get("default_sub") else "")
+                                   for a in self.menu_data["apps"]}
         for sec in sections:
             apps = [a for a in self.menu_data["apps"] if a["section"] == sec["id"]]
             if not apps:
                 continue
             box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
             box.get_style_context().add_class("frame")
-            for a in apps:
-                row = Gtk.Box(spacing=10, margin=4)
-                sw = Gtk.Switch(active=not a["hidden"], valign=Gtk.Align.CENTER)
-                sw.set_tooltip_text("Show in the menu")
-                ent = Gtk.Entry(text=a["label"], hexpand=True)
-                ent.set_tooltip_text(f"Name in the menu (the app is {a['name']})")
-                cb = Gtk.ComboBoxText()
-                for s2 in sections:
-                    cb.append(s2["id"], s2["title"])
-                cb.set_active_id(a["section"])
-                row.pack_start(sw, False, False, 0)
-                row.pack_start(ent, True, True, 0)
-                row.pack_start(cb, False, False, 0)
-                lr = Gtk.ListBoxRow(activatable=False)
-                lr.add(row)
-                lr.app_name = a["name"].lower() + " " + a["label"].lower()
-                box.add(lr)
-                self.w_menu_rows[a["name"]] = (sw, ent, cb)
+            # the section's own apps first, then each sub-menu under its own heading (as in the menu)
+            groups = [(None, [a for a in apps if not a.get("sub")])]
+            groups += [(b, [a for a in apps if a.get("sub") == b["id"]]) for b in sec.get("subs", [])]
+            subs_seen = {b["id"] for b in sec.get("subs", [])}
+            groups += [({"id": x, "title": x.title()}, [a for a in apps if a.get("sub") == x])
+                       for x in sorted({a["sub"] for a in apps if a.get("sub") and a["sub"] not in subs_seen})]
+            for sub, members in groups:
+                if not members:
+                    continue
+                if sub is not None:  # a sub-menu: its heading, then its apps indented
+                    hl = Gtk.Label(xalign=0, margin_start=8, margin_top=6)
+                    hl.set_markup(f"<b>› {GLib.markup_escape_text(sub['title'])}</b>  <small>(sub-menu)</small>")
+                    hr = Gtk.ListBoxRow(activatable=False, selectable=False)
+                    hr.add(hl)
+                    hr.app_name = None
+                    box.add(hr)
+                for a in members:
+                    row = Gtk.Box(spacing=10, margin=4, margin_start=28 if sub is not None else 4)
+                    sw = Gtk.Switch(active=not a["hidden"], valign=Gtk.Align.CENTER)
+                    sw.set_tooltip_text("Show in the menu")
+                    ent = Gtk.Entry(text=a["label"], hexpand=True)
+                    ent.set_tooltip_text(f"Name in the menu (the app is {a['name']})")
+                    cb = Gtk.ComboBoxText()
+                    for pid, ptitle in places:
+                        cb.append(pid, ptitle)
+                    cb.set_active_id(where(a))
+                    row.pack_start(sw, False, False, 0)
+                    row.pack_start(ent, True, True, 0)
+                    row.pack_start(cb, False, False, 0)
+                    lr = Gtk.ListBoxRow(activatable=False)
+                    lr.add(row)
+                    lr.app_name = a["name"].lower() + " " + a["label"].lower()
+                    box.add(lr)
+                    self.w_menu_rows[a["name"]] = (sw, ent, cb)
             ex = Gtk.Expander(label=f"{sec['title']} ({len(apps)})", expanded=False)
             ex.add(box)
             ex.box = box
@@ -2522,10 +2547,20 @@ class App(Gtk.Window):
             text = search.get_text().strip().lower()
             for ex in self.menu_expanders:
                 n = 0
+                head = None
+                head_n = 0
                 for lr in ex.box.get_children():
+                    if lr.app_name is None:  # a sub-menu heading: shown if any of its apps is
+                        if head is not None:
+                            head.set_visible(head_n > 0)
+                        head, head_n = lr, 0
+                        continue
                     vis = not text or text in lr.app_name
                     lr.set_visible(vis)
                     n += vis
+                    head_n += vis
+                if head is not None:
+                    head.set_visible(head_n > 0)
                 ex.set_visible(n > 0)
                 if text:
                     ex.set_expanded(True)
@@ -2545,7 +2580,7 @@ class App(Gtk.Window):
         for a in (self.menu_data or {}).get("apps", []):
             sw, ent, cb = self.w_menu_rows[a["name"]]
             cur = (sw.get_active(), cb.get_active_id(), ent.get_text())
-            want = (not a["default_hidden"], a["default_section"], a["name"])
+            want = (not a["default_hidden"], self.menu_where_default[a["name"]], a["name"])
             if cur != want:
                 def back(sw=sw, ent=ent, cb=cb, want=want):
                     sw.set_active(want[0]); cb.set_active_id(want[1]); ent.set_text(want[2])
@@ -2553,7 +2588,11 @@ class App(Gtk.Window):
         return items
 
     def _menu_desc(self, t):
-        titles = {s["id"]: s["title"] for s in self.menu_data["sections"]}
+        titles = {}
+        for sec in self.menu_data["sections"]:
+            titles[sec["id"]] = sec["title"]
+            for b in sec.get("subs", []):
+                titles[f"{sec['id']}/{b['id']}"] = f"{sec['title']} › {b['title']}"
         return ("shown" if t[0] else "hidden") + f", {titles.get(t[1], t[1])}" + (f", “{t[2]}”" if t[2] else "")
 
     def page_about(self):
