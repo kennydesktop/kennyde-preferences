@@ -1586,6 +1586,53 @@ def capture_dock_style(dest):
     return True
 
 
+def show_desktop(on):
+    """Ask the window manager to hide (on=True) or bring back (False) every window, as a "show desktop"
+    key does (_NET_SHOWING_DESKTOP; Openbox and most others support it). The dock and the desktop stay.
+    Returns True if the request was sent."""
+    try:
+        import ctypes
+
+        class ClientMessage(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                        ("display", ctypes.c_void_p), ("window", ctypes.c_ulong),
+                        ("message_type", ctypes.c_ulong), ("format", ctypes.c_int),
+                        ("data", ctypes.c_long * 5)]
+
+        class XEvent(ctypes.Union):
+            _fields_ = [("xclient", ClientMessage), ("pad", ctypes.c_long * 24)]
+
+        x = ctypes.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x.XDefaultRootWindow.restype = ctypes.c_ulong
+        x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x.XInternAtom.restype = ctypes.c_ulong
+        x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        x.XFlush.argtypes = [ctypes.c_void_p]
+        x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        dpy = x.XOpenDisplay(None)
+        if not dpy:
+            return False
+        root = x.XDefaultRootWindow(dpy)
+        ev = XEvent()
+        ev.xclient.type = 33                     # ClientMessage
+        ev.xclient.send_event = 1
+        ev.xclient.window = root
+        ev.xclient.message_type = x.XInternAtom(dpy, b"_NET_SHOWING_DESKTOP", 0)
+        ev.xclient.format = 32
+        ev.xclient.data[0] = 1 if on else 0
+        x.XSendEvent(dpy, root, 0, (1 << 20) | (1 << 19), ctypes.byref(ev))   # SubstructureRedirect|Notify
+        x.XFlush(dpy)
+        x.XCloseDisplay(dpy)
+        return True
+    except (OSError, AttributeError):
+        if shutil.which("wmctrl"):
+            return subprocess.run(["wmctrl", "-k", "on" if on else "off"], capture_output=True).returncode == 0
+        return False
+
+
 def look_slug(name):
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return s or "my-look"
@@ -2359,7 +2406,8 @@ class App(Gtk.Window):
         dlg.destroy()
         # take the preview with this window out of the way, then write the look
         self.iconify()
-        GLib.timeout_add(700, self._finish_save_look, name, comment, lid, ours)
+        self._hid_windows = show_desktop(True)     # the preview shows the desktop and dock, not open windows
+        GLib.timeout_add(900, self._finish_save_look, name, comment, lid, ours)
 
     def _finish_save_look(self, name, comment, lid, path):
         final = path[:-5]
@@ -2379,6 +2427,9 @@ class App(Gtk.Window):
                       .savev(os.path.join(folder, "preview.png"), "png", [], [])
             except (GLib.Error, AttributeError) as e:
                 errors.append(f"preview ({e})")
+            if getattr(self, "_hid_windows", False):
+                show_desktop(False)
+                self._hid_windows = False
             v = self.initial
             wall = v.get("wall") or ""
             if wall and os.path.isfile(wall):          # keep the wallpaper with the look
@@ -2404,6 +2455,8 @@ class App(Gtk.Window):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
         except OSError as e:
+            if getattr(self, "_hid_windows", False):
+                show_desktop(False); self._hid_windows = False
             self.deiconify(); self.present()
             self.status.set_text(f"Couldn't save the look: {e}")
             return False
