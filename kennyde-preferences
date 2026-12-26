@@ -1505,6 +1505,92 @@ def apply_dock_style(style_dir, font=None):
     return changed
 
 
+# Keys a saved look always takes from the dock, on top of whatever the shipped looks' styles use.
+DOCK_STYLE_GROUPS = {"Background", "Indicators", "Style"}        # whole groups
+DOCK_STYLE_KEYS = {("Views", "main dock view"),
+                   ("Icons", "separator type"), ("Icons", "separator image"),
+                   ("Icons", "revolve separator image"), ("Icons", "albedo"), ("Icons", "field depth"),
+                   ("Dialogs", "button_ok image"), ("Dialogs", "button_cancel image")}
+
+
+def _read_groups(path):
+    """[group] -> [(key, value)] in file order, comments skipped."""
+    out, group = {}, None
+    try:
+        for line in open(path, encoding="utf-8", errors="replace"):
+            line = line.rstrip("\n")
+            if line.startswith("[") and line.endswith("]"):
+                group = line[1:-1]; out.setdefault(group, [])
+            elif group and "=" in line and not line.lstrip().startswith("#"):
+                out[group].append(tuple(line.split("=", 1)))
+    except OSError:
+        pass
+    return out
+
+
+def capture_dock_style(dest):
+    """Write the running dock's look (not its launchers or applets) into dest/style.conf, in the same
+    form apply_dock_style reads, and copy the images it uses next to it. The dock writes its settings
+    when it exits, so what's on disk is what you last saved in Cairo-Dock."""
+    conf = os.path.join(DOCK_THEME, "cairo-dock.conf")
+    g = _read_groups(conf)
+    if not g:
+        return False
+    keys, plug_keys = set(DOCK_STYLE_KEYS), {}
+    for d in LOOK_DIRS:                          # every key a shipped look sets, so switching back restores it
+        for sc in glob.glob(os.path.join(d, "*", "dock", "style.conf")):
+            for grp, kvs in _read_groups(sc).items():
+                for k, _v in kvs:
+                    if grp.startswith("plug-in ") and ":" in grp:
+                        plug_keys.setdefault(grp, set()).add(k)
+                    else:
+                        keys.add((grp, k))
+    os.makedirs(dest, exist_ok=True)
+    out = ["# Saved from the dock by KennyDE Preferences (Save current as Look)"]
+
+    def keep_files(val):
+        """Copy any image a value names into the look; absolute paths become plain names."""
+        parts = []
+        for tok in val.split(";"):
+            if os.path.isabs(tok):
+                src, rel = tok, os.path.basename(tok)
+            elif os.path.isfile(os.path.join(DOCK_THEME, tok)):
+                src, rel = os.path.join(DOCK_THEME, tok), tok
+            else:                                # the dock also looks in the theme's images/ folder
+                src, rel = os.path.join(DOCK_THEME, "images", tok), os.path.join("images", tok)
+            if tok and os.path.isfile(src) and "." in os.path.basename(tok):
+                os.makedirs(os.path.dirname(os.path.join(dest, rel)) or dest, exist_ok=True)
+                try:
+                    shutil.copy2(src, os.path.join(dest, rel))
+                    if os.path.isabs(tok):
+                        tok = rel
+                except OSError:
+                    pass
+            parts.append(tok)
+        return ";".join(parts)
+
+    for grp, kvs in g.items():
+        mine = [(k, v) for k, v in kvs if grp in DOCK_STYLE_GROUPS or (grp, k) in keys]
+        if mine:
+            out.append(f"[{grp}]")
+            out += [f"{k}={keep_files(v)}" for k, v in mine]
+    for grp, ks in plug_keys.items():            # e.g. [plug-in rendering:Inclinated Plane]
+        name, sub = grp[8:].split(":", 1)
+        pg = _read_groups(os.path.join(DOCK_THEME, "plug-ins", name, name + ".conf")).get(sub, [])
+        mine = [(k, v) for k, v in pg if k in ks]
+        if mine:
+            out.append(f"[{grp}]")
+            out += [f"{k}={v}" for k, v in mine]
+    with open(os.path.join(dest, "style.conf"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    return True
+
+
+def look_slug(name):
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return s or "my-look"
+
+
 # --------------------------------------------------------------------------
 # font helpers
 # --------------------------------------------------------------------------
@@ -2115,41 +2201,24 @@ class App(Gtk.Window):
                  reset=lambda: self.reset_page("Appearance", self.defaults_appearance()))
         self.looks = load_looks()
         self.look_cards = {}
-        if self.looks:
-            p.section("Look")
-            flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.SINGLE, homogeneous=True,
-                               max_children_per_line=3, min_children_per_line=1,
-                               column_spacing=12, row_spacing=12)
-            current = next((lk.id for lk in self.looks.values()
-                            if lk.get("GtkTheme") == self.xs.get("/Net/ThemeName", "")
-                            and lk.get("IconTheme") == self.xs.get("/Net/IconThemeName", "")), None)
-            for lk in self.looks.values():
-                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
-                img = Gtk.Image()
-                if lk.preview:
-                    try:
-                        img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(lk.preview, 200, 125, True))
-                    except GLib.Error:
-                        pass
-                card.pack_start(img, False, False, 0)
-                name = Gtk.Label(xalign=0.5)
-                name.set_markup(f"<b>{GLib.markup_escape_text(lk.name)}</b>"
-                                + (" <small>(in use)</small>" if lk.id == current else ""))
-                card.pack_start(name, False, False, 0)
-                if lk.get("Comment"):
-                    c = Gtk.Label(label=lk.get("Comment"), wrap=True, max_width_chars=28, justify=Gtk.Justification.CENTER)
-                    c.get_style_context().add_class("dim-label")
-                    card.pack_start(c, False, False, 0)
-                child = Gtk.FlowBoxChild()
-                child.add(card)
-                child.look_id = lk.id
-                flow.add(child)
-                self.look_cards[lk.id] = child
-                if lk.id == current:
-                    flow.select_child(child)
-            flow.connect("child-activated", lambda _f, ch: self.choose_look(self.looks[ch.look_id]))
-            p.wide(flow)
-            p.section("Customize")
+        p.section("Look")
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.SINGLE, homogeneous=True,
+                           max_children_per_line=3, min_children_per_line=1,
+                           column_spacing=12, row_spacing=12)
+        self.look_flow = flow
+        current = next((lk.id for lk in self.looks.values()
+                        if lk.get("GtkTheme") == self.xs.get("/Net/ThemeName", "")
+                        and lk.get("IconTheme") == self.xs.get("/Net/IconThemeName", "")), None)
+        for lk in self.looks.values():
+            self._add_look_card(lk, lk.id == current)
+        flow.connect("child-activated", lambda _f, ch: self.choose_look(self.looks[ch.look_id]))
+        p.wide(flow)
+        save = Gtk.Button(label="Save current as Look\u2026", halign=Gtk.Align.START)
+        save.set_tooltip_text("Keep everything as it is now (themes, fonts, wallpaper and the dock, "
+                              "separators included) as a look you can switch back to.")
+        save.connect("clicked", lambda *_: self.save_current_look())
+        p.wide(save)
+        p.section("Customize")
         self.w_gtk = combo(gtk_themes(), self.xs.get("/Net/ThemeName", ""))
         self.w_icons = combo(icon_themes(), self.xs.get("/Net/IconThemeName", ""))
         self.w_cursor = combo(cursor_themes(), self.xs.get("/Gtk/CursorThemeName", ""))
@@ -2207,6 +2276,150 @@ class App(Gtk.Window):
         self.w_csize.connect("value-changed", self.preview_cursor)
         self.preview_icons()
         return p
+
+    def _add_look_card(self, lk, in_use=False):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
+        img = Gtk.Image()
+        if lk.preview:
+            try:
+                img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(lk.preview, 200, 125, True))
+            except GLib.Error:
+                pass
+        card.pack_start(img, False, False, 0)
+        name = Gtk.Label(xalign=0.5)
+        name.set_markup(f"<b>{GLib.markup_escape_text(lk.name)}</b>"
+                        + (" <small>(in use)</small>" if in_use else ""))
+        card.pack_start(name, False, False, 0)
+        if lk.get("Comment"):
+            c = Gtk.Label(label=lk.get("Comment"), wrap=True, max_width_chars=28, justify=Gtk.Justification.CENTER)
+            c.get_style_context().add_class("dim-label")
+            card.pack_start(c, False, False, 0)
+        child = Gtk.FlowBoxChild()
+        child.add(card)
+        child.look_id = lk.id
+        old = self.look_cards.get(lk.id)
+        if old is not None:
+            self.look_flow.remove(old)
+        self.look_flow.add(child)
+        self.look_cards[lk.id] = child
+        if in_use:
+            self.look_flow.select_child(child)
+        child.show_all()
+        return child
+
+    def save_current_look(self):
+        """Save the desktop as it is now as a look in ~/.local/share/kennyde/looks: the .look file, its
+        folder with the dock style (style.conf + images), a copy of the wallpaper and a preview."""
+        if self.snapshot() != self.initial:
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
+                                  buttons=Gtk.ButtonsType.OK, text="Apply your changes first")
+            d.format_secondary_text("A saved look keeps what's in use now, so press Apply (or undo your "
+                                    "changes) and then save the look.")
+            d.run(); d.destroy()
+            return
+        dlg = Gtk.Dialog(title="Save current as Look", transient_for=self, modal=True)
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Save", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin=12)
+        e_name = Gtk.Entry(activates_default=True, hexpand=True, placeholder_text="My Look")
+        e_comment = Gtk.Entry(activates_default=True, placeholder_text="Optional: a few words about it")
+        grid.attach(Gtk.Label(label="Name", xalign=0), 0, 0, 1, 1); grid.attach(e_name, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Description", xalign=0), 0, 1, 1, 1); grid.attach(e_comment, 1, 1, 1, 1)
+        note = Gtk.Label(label="Keeps your themes, cursor, fonts, window glow, wallpaper and the dock "
+                         "(shelf, colours, separators, indicators). Launchers and applets aren't part of a look.",
+                         wrap=True, max_width_chars=50, xalign=0)
+        note.get_style_context().add_class("dim-label")
+        grid.attach(note, 0, 2, 2, 1)
+        dlg.get_content_area().add(grid)
+        dlg.show_all()
+        while True:
+            if dlg.run() != Gtk.ResponseType.OK:
+                dlg.destroy(); return
+            name = e_name.get_text().strip()
+            if not name:
+                e_name.grab_focus(); continue
+            lid = look_slug(name)
+            ours = os.path.join(LOOK_DIRS[0], lid + ".look")
+            clash = next((lk for lk in self.looks.values() if lk.id == lid or lk.name.lower() == name.lower()), None)
+            if clash is not None:
+                q = Gtk.MessageDialog(transient_for=dlg, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                      buttons=Gtk.ButtonsType.NONE, text=f"Replace \u201c{clash.name}\u201d?")
+                q.format_secondary_text("A look with this name already exists. Saving replaces your copy of it"
+                                        + ("; the one KennyDE ships stays installed underneath."
+                                           if not clash.folder.startswith(LOOK_DIRS[0]) else "."))
+                q.add_button("Cancel", Gtk.ResponseType.CANCEL); q.add_button("Replace", Gtk.ResponseType.OK)
+                ok = q.run() == Gtk.ResponseType.OK
+                q.destroy()
+                if not ok:
+                    continue
+                lid = clash.id; ours = os.path.join(LOOK_DIRS[0], lid + ".look")
+            break
+        comment = e_comment.get_text().strip()
+        dlg.destroy()
+        # take the preview with this window out of the way, then write the look
+        self.iconify()
+        GLib.timeout_add(700, self._finish_save_look, name, comment, lid, ours)
+
+    def _finish_save_look(self, name, comment, lid, path):
+        final = path[:-5]
+        folder = final + ".saving"            # built aside, so re-saving a look can still read its old files
+        errors = []
+        try:
+            if os.path.isdir(folder):
+                shutil.rmtree(folder)
+            os.makedirs(folder, exist_ok=True)
+            # preview: a picture of the desktop as it is now
+            try:
+                root = Gdk.get_default_root_window()
+                w, h = root.get_width(), root.get_height()
+                pb = Gdk.pixbuf_get_from_window(root, 0, 0, w, h)
+                if pb:
+                    pb.scale_simple(480, max(1, round(480 * h / w)), GdkPixbuf.InterpType.BILINEAR) \
+                      .savev(os.path.join(folder, "preview.png"), "png", [], [])
+            except (GLib.Error, AttributeError) as e:
+                errors.append(f"preview ({e})")
+            v = self.initial
+            wall = v.get("wall") or ""
+            if wall and os.path.isfile(wall):          # keep the wallpaper with the look
+                name_w = "wallpaper" + os.path.splitext(wall)[1].lower()
+                shutil.copy2(wall, os.path.join(folder, name_w))
+                wall = os.path.join(final, name_w)
+            if os.path.isfile(os.path.join(DOCK_THEME, "cairo-dock.conf")):
+                if not capture_dock_style(os.path.join(folder, "dock")):
+                    errors.append("the dock style")
+            lines = ["[Look]", f"Name={name}"]
+            if comment:
+                lines.append(f"Comment={comment}")
+            for key, val in (("GtkTheme", v.get("gtk")), ("IconTheme", v.get("icons")),
+                             ("CursorTheme", v.get("cursor")), ("CursorSize", v.get("csize")),
+                             ("OpenboxTheme", v.get("obtheme")),
+                             ("Glow", "true" if v.get("glow") else "false"),
+                             ("Wallpaper", wall), ("Font", v.get("font")), ("MonospaceFont", v.get("mono"))):
+                if val not in (None, ""):
+                    lines.append(f"{key}={val}")
+            if os.path.isdir(final):
+                shutil.rmtree(final)
+            os.rename(folder, final)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        except OSError as e:
+            self.deiconify(); self.present()
+            self.status.set_text(f"Couldn't save the look: {e}")
+            return False
+        self.deiconify(); self.present()
+        lk = Look(path)
+        self.looks[lk.id] = lk
+        child = self._add_look_card(lk, in_use=True)
+        if self.w_dock is not None and lk.dock_style:
+            model = [r[0] for r in self.w_dock.get_model()]
+            if lk.name not in model:
+                self.w_dock.append_text(lk.name)
+        msg = f"Saved the look \u201c{name}\u201d. Pick it any time to come back to this setup."
+        if errors:
+            msg += " Not saved: " + ", ".join(errors) + "."
+        self.status.set_text(msg)
+        return False
 
     def choose_look(self, lk):
         """Fill in every page's controls from a look. Nothing is saved until Apply."""
