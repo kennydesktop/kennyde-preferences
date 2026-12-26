@@ -1664,6 +1664,28 @@ def set_winsize(size, pos=None):
                          start_new_session=True)
 
 
+PREFS_CONF = os.path.join(CONFIG, "kennyde", "preferences.conf")
+LOOK_KEYS = {"gtk", "icons", "cursor", "csize", "font", "mono", "glow", "wall", "wall-mode", "obtheme", "dock"}
+
+
+def prefs_get(key, default=True):
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(PREFS_CONF, encoding="utf-8")
+    return cp.getboolean("Preferences", key, fallback=default)
+
+
+def prefs_set(key, value):
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.optionxform = str
+    cp.read(PREFS_CONF, encoding="utf-8")
+    if not cp.has_section("Preferences"):
+        cp.add_section("Preferences")
+    cp.set("Preferences", key, "true" if value else "false")
+    os.makedirs(os.path.dirname(PREFS_CONF), exist_ok=True)
+    with open(PREFS_CONF, "w", encoding="utf-8") as fh:
+        cp.write(fh)
+
+
 def look_slug(name):
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return s or "my-look"
@@ -2225,6 +2247,9 @@ class App(Gtk.Window):
         outer.pack_start(bar, False, False, 0)
         self.add(outer)
         self.initial = self.snapshot()
+        self.look_changed = False          # the look was changed (and applied) since opening or saving
+        self._close_after_save = False
+        self.connect("delete-event", self.on_delete)
 
     def snapshot(self):
         """Current value of every control, so Apply writes only what changed."""
@@ -2298,6 +2323,10 @@ class App(Gtk.Window):
                               "separators included) as a look you can switch back to.")
         save.connect("clicked", lambda *_: self.save_current_look())
         p.wide(save)
+        self.w_askLook = Gtk.CheckButton(label="When I close Preferences after changing the look, offer to save it",
+                                         active=prefs_get("ask-save-look"))
+        self.w_askLook.connect("toggled", lambda b: prefs_set("ask-save-look", b.get_active()))
+        p.wide(self.w_askLook)
         p.section("Customize")
         self.w_gtk = combo(gtk_themes(), self.xs.get("/Net/ThemeName", ""))
         self.w_icons = combo(icon_themes(), self.xs.get("/Net/IconThemeName", ""))
@@ -2387,6 +2416,46 @@ class App(Gtk.Window):
         child.show_all()
         return child
 
+    def matches_a_look(self):
+        """True if what's applied now is one of the looks (themes, fonts, wallpaper and glow)."""
+        v = self.initial
+        pairs = (("GtkTheme", "gtk"), ("IconTheme", "icons"), ("CursorTheme", "cursor"),
+                 ("OpenboxTheme", "obtheme"), ("Font", "font"), ("MonospaceFont", "mono"), ("Wallpaper", "wall"))
+        for lk in self.looks.values():
+            ok = all(not lk.get(k) or lk.get(k) == str(v.get(s) or "") for k, s in pairs)
+            if ok and lk.get("Glow"):
+                ok = (lk.get("Glow").lower() in ("1", "true", "yes", "on")) == bool(v.get("glow"))
+            if ok:
+                return True
+        return False
+
+    def on_delete(self, *_):
+        """On close: if the look was changed this time and isn't one of your looks, offer to save it."""
+        if not self.look_changed or not prefs_get("ask-save-look") or self.matches_a_look():
+            return False
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE, text="Save this setup as a look?")
+        d.format_secondary_text("You changed the look of your desktop, and it isn't one of your saved looks. "
+                                "Save it so you can come back to it after trying something else.")
+        d.add_button("Don't ask again", 1)
+        d.add_button("Not now", Gtk.ResponseType.CANCEL)
+        d.add_button("Save as Look\u2026", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        r = d.run()
+        d.destroy()
+        if r == 1:
+            prefs_set("ask-save-look", False)
+            if getattr(self, "w_askLook", None) is not None:
+                self.w_askLook.set_active(False)
+            return False
+        if r == Gtk.ResponseType.OK:
+            self._close_after_save = True
+            self.look_changed = False
+            if self.save_current_look() is False:
+                self._close_after_save = False
+            return True                         # stay open while it saves; it closes when done
+        return False
+
     def save_current_look(self):
         """Save the desktop as it is now as a look in ~/.local/share/kennyde/looks: the .look file, its
         folder with the dock style (style.conf + images), a copy of the wallpaper and a preview."""
@@ -2396,7 +2465,7 @@ class App(Gtk.Window):
             d.format_secondary_text("A saved look keeps what's in use now, so press Apply (or undo your "
                                     "changes) and then save the look.")
             d.run(); d.destroy()
-            return
+            return False
         dlg = Gtk.Dialog(title="Save current as Look", transient_for=self, modal=True)
         dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dlg.add_button("Save", Gtk.ResponseType.OK)
@@ -2415,7 +2484,7 @@ class App(Gtk.Window):
         dlg.show_all()
         while True:
             if dlg.run() != Gtk.ResponseType.OK:
-                dlg.destroy(); return
+                dlg.destroy(); return False
             name = e_name.get_text().strip()
             if not name:
                 e_name.grab_focus(); continue
@@ -2488,6 +2557,7 @@ class App(Gtk.Window):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
         except OSError as e:
+            self._close_after_save = False
             if getattr(self, "_hid_windows", False):
                 show_desktop(False); self._hid_windows = False
             self.deiconify(); self.present()
@@ -2501,6 +2571,11 @@ class App(Gtk.Window):
             model = [r[0] for r in self.w_dock.get_model()]
             if lk.name not in model:
                 self.w_dock.append_text(lk.name)
+        self.look_changed = False
+        if self._close_after_save and not errors:
+            self.destroy()
+            return False
+        self._close_after_save = False
         msg = f"Saved the look \u201c{name}\u201d. Pick it any time to come back to this setup."
         if errors:
             msg += " Not saved: " + ", ".join(errors) + "."
@@ -3823,6 +3898,8 @@ class App(Gtk.Window):
             self.status.set_text("Nothing changed.")
             return
         done, errors = [], []        # one part failing doesn't stop the rest (wallpaper, dock...)
+        if ch & LOOK_KEYS:
+            self.look_changed = True
         xs = self.xs
 
         # ---- appearance and fonts (xsettings) ----
