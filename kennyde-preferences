@@ -1665,7 +1665,8 @@ def set_winsize(size, pos=None):
 
 
 PREFS_CONF = os.path.join(CONFIG, "kennyde", "preferences.conf")
-LOOK_KEYS = {"gtk", "icons", "cursor", "csize", "font", "mono", "glow", "wall", "wall-mode", "obtheme", "dock"}
+LOOK_KEYS = {"gtk", "icons", "cursor", "csize", "font", "mono", "glow", "wall", "wall-mode", "obtheme", "dock",
+             "menu_font"}
 
 
 def prefs_get(key, default=True):
@@ -2423,6 +2424,11 @@ class App(Gtk.Window):
                  ("OpenboxTheme", "obtheme"), ("Font", "font"), ("MonospaceFont", "mono"), ("Wallpaper", "wall"))
         for lk in self.looks.values():
             ok = all(not lk.get(k) or lk.get(k) == str(v.get(s) or "") for k, s in pairs)
+            if ok and lk.get("Font"):
+                # a look gives the window and menu fonts its font family (each keeps its own size)
+                fam = Pango.FontDescription.from_string(lk.get("Font")).get_family()
+                others = [v.get(k) for k in v if k.startswith("ob:")] + [v.get("menu_font")]
+                ok = all(Pango.FontDescription.from_string(f).get_family() == fam for f in others if f)
             if ok and lk.get("Glow"):
                 ok = (lk.get("Glow").lower() in ("1", "true", "yes", "on")) == bool(v.get("glow"))
             if ok:
@@ -3898,7 +3904,7 @@ class App(Gtk.Window):
             self.status.set_text("Nothing changed.")
             return
         done, errors = [], []        # one part failing doesn't stop the rest (wallpaper, dock...)
-        if ch & LOOK_KEYS:
+        if ch & LOOK_KEYS or any(k.startswith("ob:") for k in ch):     # ob:* = window title and menu fonts
             self.look_changed = True
         xs = self.xs
 
