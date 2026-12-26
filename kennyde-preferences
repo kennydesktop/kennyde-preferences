@@ -26,6 +26,7 @@ import os
 import shutil
 import re
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -3490,7 +3491,7 @@ class App(Gtk.Window):
         if not ch:
             self.status.set_text("Nothing changed.")
             return
-        done = []
+        done, errors = [], []        # one part failing doesn't stop the rest (wallpaper, dock...)
         xs = self.xs
 
         # ---- appearance and fonts (xsettings) ----
@@ -3556,8 +3557,7 @@ class App(Gtk.Window):
                 reconfigure_openbox()
                 done.append("Openbox")
             except OSError as e:
-                self.status.set_text(f"Couldn't save Openbox settings: {e}")
-                return
+                errors.append(f"couldn't save Openbox settings: {e}")
 
         # ---- compositor (picom.conf) ----
         pc_changed = [k[3:] for k in ch if k.startswith("pc:")]
@@ -3567,10 +3567,10 @@ class App(Gtk.Window):
             theme = now.get("obtheme") or (self.ob.theme() if self.ob.present else None)
             accent = openbox_theme_accent(theme) if now["glow"] else None
             if now["glow"] and not accent:
-                self.status.set_text(f"Couldn't find a colour in the Openbox theme {theme!r}; glow not applied.")
-                return
-            self.pc.set_glow(now["glow"], accent, now["glow-strength"],
-                             now.get("pc:active-opacity", 1.0), now.get("pc:inactive-opacity", 1.0))
+                errors.append(f"couldn't find a colour in the Openbox theme {theme!r}, so the glow wasn't changed")
+            else:
+                self.pc.set_glow(now["glow"], accent, now["glow-strength"],
+                                 now.get("pc:active-opacity", 1.0), now.get("pc:inactive-opacity", 1.0))
         if pc_changed or glow_dirty:
             for key in pc_changed:
                 self.pc.set(key, now["pc:" + key])
@@ -3580,8 +3580,7 @@ class App(Gtk.Window):
                 self.pc.save()
                 done.append("compositor (" + self.pc.reload_or_start() + ")")
             except OSError as e:
-                self.status.set_text(f"Couldn't save picom settings: {e}")
-                return
+                errors.append(f"couldn't save picom settings: {e}")
 
         # ---- applications menu (menu.conf, then kenny-menu rebuilds it) ----
         if ("menu" in ch or "menu-sections" in ch) and self.menu_data:
@@ -3590,8 +3589,7 @@ class App(Gtk.Window):
                 subprocess.run(["kenny-menu"], capture_output=True, text=True, timeout=60)
                 done.append("menu")
             except (OSError, subprocess.SubprocessError) as e:
-                self.status.set_text(f"Couldn't save the menu: {e}")
-                return
+                errors.append(f"couldn't save the menu: {e}")
 
         # ---- desktop right-click menu (menu.xml) ----
         if "obmenu" in ch and now["obmenu"]:
@@ -3602,8 +3600,7 @@ class App(Gtk.Window):
                     reconfigure_openbox()
                     done.append("desktop menu")
             except OSError as e:
-                self.status.set_text(f"Couldn't save the desktop menu: {e}")
-                return
+                errors.append(f"couldn't save the desktop menu: {e}")
 
         # ---- power (xfconf: xfce4-power-manager) ----
         if "power" in ch:
@@ -3611,8 +3608,7 @@ class App(Gtk.Window):
                 self._power_apply(now["power"], dict(self.initial.get("power", ())))
                 done.append("power")
             except (subprocess.CalledProcessError, OSError, ValueError) as e:
-                self.status.set_text(f"Couldn't save the power settings: {e}")
-                return
+                errors.append(f"couldn't save the power settings: {e}")
 
         # ---- default apps (~/.config/mimeapps.list, xdg-terminals.list) ----
         if "defapps" in ch:
@@ -3629,8 +3625,7 @@ class App(Gtk.Window):
                         info.set_as_default_for_type(m)
                 done.append("default apps")
             except (GLib.Error, TypeError, StopIteration) as e:
-                self.status.set_text(f"Couldn't save the default apps: {e}")
-                return
+                errors.append(f"couldn't save the default apps: {e}")
 
         # ---- startup (~/.config/autostart) ----
         if {"autostart", "autostart-add", "autostart-remove"} & ch:
@@ -3654,15 +3649,13 @@ class App(Gtk.Window):
                 done.append("startup (from your next login)")
                 self._startup_reload()
             except OSError as e:
-                self.status.set_text(f"Couldn't save the startup settings: {e}")
-                return
+                errors.append(f"couldn't save the startup settings: {e}")
 
         # ---- wallpaper (feh, saved to ~/.fehbg) ----
         if {"wall", "wall-mode", "wall-bg"} & ch and now["wall"]:
             err = set_wallpaper(now["wall"], now["wall-mode"], self._wall_bg_hex())
             if err:
-                self.status.set_text(f"Couldn't set the wallpaper: {err}")
-                return
+                errors.append(f"couldn't set the wallpaper: {err}")
             done.append("wallpaper")
 
         self.pending_dock_style = None
@@ -3682,6 +3675,9 @@ class App(Gtk.Window):
         msg = "Applied: " + ", ".join(done) + "." if done else "Nothing to apply."
         if cursor_relogin:
             msg += " Log out and back in for the new cursor on title bars and the desktop."
+        if errors:
+            msg += " Not applied: " + "; ".join(errors) + "."
+            print("kennyde-preferences:", msg, file=sys.stderr)
         self.status.set_text(msg)
 
     def _restart_dock(self):
