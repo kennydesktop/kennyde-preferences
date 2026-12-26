@@ -2477,15 +2477,40 @@ class App(Gtk.Window):
         dlg.add_button("Save", Gtk.ResponseType.OK)
         dlg.set_default_response(Gtk.ResponseType.OK)
         grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin=12)
+        # where to save: a new look, or over one of the looks you have
+        target = Gtk.ComboBoxText(hexpand=True)
+        target.append("", "Add a new look")
+        for lk in self.looks.values():
+            mine = lk.folder.startswith(LOOK_DIRS[0])
+            target.append(lk.id, f"Replace \u201c{lk.name}\u201d" + ("" if mine else " (KennyDE's)"))
+        target.set_active(0)
         e_name = Gtk.Entry(activates_default=True, hexpand=True, placeholder_text="My Look")
         e_comment = Gtk.Entry(activates_default=True, placeholder_text="Optional: a few words about it")
-        grid.attach(Gtk.Label(label="Name", xalign=0), 0, 0, 1, 1); grid.attach(e_name, 1, 0, 1, 1)
-        grid.attach(Gtk.Label(label="Description", xalign=0), 0, 1, 1, 1); grid.attach(e_comment, 1, 1, 1, 1)
+        hint = Gtk.Label(wrap=True, max_width_chars=50, xalign=0)
+        hint.get_style_context().add_class("dim-label")
+
+        def _target_changed(*_):
+            lid = target.get_active_id()
+            lk = self.looks.get(lid) if lid else None
+            if lk is None:
+                e_name.set_text(""); e_comment.set_text("")
+                hint.set_text("")
+            else:
+                e_name.set_text(lk.name); e_comment.set_text(lk.get("Comment"))
+                hint.set_text("Your setup replaces this look. You can rename it here."
+                              if lk.folder.startswith(LOOK_DIRS[0]) else
+                              "This is one of KennyDE's looks: your copy takes its place in the list, "
+                              "and the original stays installed (delete your copy to get it back).")
+        target.connect("changed", _target_changed)
+        grid.attach(Gtk.Label(label="Save as", xalign=0), 0, 0, 1, 1); grid.attach(target, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Name", xalign=0), 0, 1, 1, 1); grid.attach(e_name, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="Description", xalign=0), 0, 2, 1, 1); grid.attach(e_comment, 1, 2, 1, 1)
+        grid.attach(hint, 1, 3, 1, 1)
         note = Gtk.Label(label="Keeps your themes, cursor, fonts, window glow, wallpaper and the dock "
                          "(shelf, colours, separators, indicators). Launchers and applets aren't part of a look.",
                          wrap=True, max_width_chars=50, xalign=0)
         note.get_style_context().add_class("dim-label")
-        grid.attach(note, 0, 2, 2, 1)
+        grid.attach(note, 0, 4, 2, 1)
         dlg.get_content_area().add(grid)
         dlg.show_all()
         while True:
@@ -2494,9 +2519,12 @@ class App(Gtk.Window):
             name = e_name.get_text().strip()
             if not name:
                 e_name.grab_focus(); continue
-            lid = look_slug(name)
+            chosen = target.get_active_id() or None
+            lid = chosen or look_slug(name)
             ours = os.path.join(LOOK_DIRS[0], lid + ".look")
-            clash = next((lk for lk in self.looks.values() if lk.id == lid or lk.name.lower() == name.lower()), None)
+            # replacing the look you picked needs no second question; another look with this name does
+            clash = next((lk for lk in self.looks.values() if lk.id != chosen
+                          and (lk.id == lid or lk.name.lower() == name.lower())), None)
             if clash is not None:
                 q = Gtk.MessageDialog(transient_for=dlg, modal=True, message_type=Gtk.MessageType.QUESTION,
                                       buttons=Gtk.ButtonsType.NONE, text=f"Replace \u201c{clash.name}\u201d?")
