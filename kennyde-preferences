@@ -1408,8 +1408,8 @@ def load_looks():
                 lk = Look(f)
             except (configparser.Error, OSError):
                 continue
-            if lk.v:
-                found[lk.id] = lk
+            if lk.v and (not lk.get("IconTheme") or lk.get("IconTheme") in icon_themes()):
+                found[lk.id] = lk      # a look needs its icon theme (e.g. Kenny Gemstone: gemstone-icon-themes)
     return dict(sorted(found.items(), key=lambda kv: kv[1].name.lower()))
 
 
@@ -1431,14 +1431,41 @@ def apply_dock_style(style_dir, font=None):
     conf = os.path.join(DOCK_THEME, "cairo-dock.conf")
     if not os.path.isfile(conf):
         return False
-    want, group = {}, None
+    want, plug, group = {}, {}, None
     for line in open(os.path.join(style_dir, "style.conf"), encoding="utf-8"):
         line = line.rstrip("\n")
         if line.startswith("[") and line.endswith("]"):
             group = line[1:-1]
         elif group and "=" in line and not line.lstrip().startswith("#"):
             k, v = line.split("=", 1)
-            want[(group, k)] = v
+            if group.startswith("plug-in ") and ":" in group:      # [plug-in rendering:Inclinated Plane]
+                name, g = group[8:].split(":", 1)
+                plug.setdefault(name, {})[(g, k)] = v
+            else:
+                want[(group, k)] = v
+    # the 3D views come from the rendering plug-in: make sure it's loaded when a style asks for one
+    if want.get(("Views", "main dock view"), "Default") not in ("Default", ""):
+        mods = None
+        for line in open(conf, encoding="utf-8"):
+            if line.startswith("modules="):
+                mods = [m for m in line.strip()[8:].split(";") if m]
+        if mods is not None and "rendering" not in mods:
+            want[("System", "modules")] = ";".join(mods + ["rendering"])
+    changed_plug = False
+    for name, keys in plug.items():
+        pconf = os.path.join(DOCK_THEME, "plug-ins", name, name + ".conf")
+        if not os.path.isfile(pconf):
+            continue
+        pl, g = open(pconf, encoding="utf-8").read().split("\n"), None
+        for i, line in enumerate(pl):
+            if line.startswith("[") and line.endswith("]"):
+                g = line[1:-1]
+            elif "=" in line and not line.lstrip().startswith("#"):
+                k = line.split("=", 1)[0]
+                if (g, k) in keys and line != f"{k}={keys[(g, k)]}":
+                    pl[i] = f"{k}={keys[(g, k)]}"; changed_plug = True
+        if changed_plug:
+            open(pconf, "w", encoding="utf-8").write("\n".join(pl))
     lines, group, changed = open(conf, encoding="utf-8").read().split("\n"), None, False
     for i, line in enumerate(lines):
         if line.startswith("[") and line.endswith("]"):
@@ -1455,6 +1482,7 @@ def apply_dock_style(style_dir, font=None):
     if changed:
         shutil.copy2(conf, conf + ".bak")
         open(conf, "w", encoding="utf-8").write("\n".join(lines))
+    changed = changed or changed_plug
     for f in os.listdir(style_dir):            # its images (and an images/ folder) go into the theme
         src, dst = os.path.join(style_dir, f), os.path.join(DOCK_THEME, f)
         if f == "style.conf":
