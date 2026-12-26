@@ -1292,6 +1292,50 @@ def package_versions(names):
     return dict(line.split(None, 1) for line in r.stdout.splitlines() if " " in line)
 
 
+def _pci_name(vendor, device):
+    """Vendor and device names from the pci.ids list (hwdata), e.g. ("NVIDIA", "AD104M [GeForce RTX 4080 Max-Q / Mobile]")."""
+    for path in ("/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"):
+        try:
+            fh = open(path, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        vname = dname = None
+        with fh:
+            for line in fh:
+                if line.startswith("#") or not line.strip():
+                    continue
+                if not line.startswith("\t"):
+                    if vname is not None:
+                        break                      # past our vendor
+                    if line[:4].lower() == vendor:
+                        vname = line[4:].strip()
+                elif vname is not None and not line.startswith("\t\t") and line[1:5].lower() == device:
+                    dname = line[5:].strip()
+                    break
+        if vname:
+            vname = re.sub(r"\s+(Corporation|Corp\.|Inc\.|\[AMD/ATI\])$", "", vname)
+            return vname, dname
+    return None, None
+
+
+def gpu_names():
+    """The graphics cards, read from sysfs. Never runs lspci: reading a card's PCI config space
+    wakes a sleeping NVIDIA GPU, and this runs every time KennyDE Preferences opens."""
+    out = []
+    for d in sorted(glob.glob("/sys/bus/pci/devices/*")):
+        try:
+            cls = open(os.path.join(d, "class")).read().strip()
+            if not cls.startswith("0x03"):
+                continue
+            vendor = open(os.path.join(d, "vendor")).read().strip()[2:].lower()
+            device = open(os.path.join(d, "device")).read().strip()[2:].lower()
+        except OSError:
+            continue
+        vname, dname = _pci_name(vendor, device)
+        out.append(f"{vname or vendor} {dname or device}".strip())
+    return out
+
+
 def system_facts():
     """[(label, value)] about this computer, for the About page and bug reports."""
     facts = []
@@ -1312,14 +1356,8 @@ def system_facts():
         facts.append(("Memory", f"{kb / 1048576:.0f} GB"))
     except (OSError, StopIteration, ValueError):
         pass
-    if shutil.which("lspci"):
-        r = subprocess.run(["lspci"], capture_output=True, text=True)
-        gpus = [l.split(": ", 1)[1] for l in r.stdout.splitlines()
-                if any(t in l for t in ("VGA compatible", "3D controller", "Display controller"))]
-        for g in gpus:
-            g = re.sub(r"\s*\(rev \w+\)$", "", g)
-            g = re.sub(r"^(\w+) Corporation ", r"\1 ", g)
-            facts.append(("Graphics", g))
+    for g in gpu_names():
+        facts.append(("Graphics", g))
     scr = Gdk.Screen.get_default()
     if scr:
         facts.append(("Session", f"{os.environ.get('XDG_SESSION_TYPE', 'x11').upper()}, "
