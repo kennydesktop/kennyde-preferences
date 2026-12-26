@@ -1638,25 +1638,28 @@ WINSIZE_STORE = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(HOME,
                              "kennyde", "window-sizes.json")
 
 
-def winsize_enabled():
+def winsize_enabled(key="remember-size"):
     cp = configparser.ConfigParser(interpolation=None)
     cp.read(WINDOWS_CONF, encoding="utf-8")
-    return cp.getboolean("Windows", "remember-size", fallback=False)
+    return cp.getboolean("Windows", key, fallback=False)
 
 
-def set_winsize(on):
-    """Turn kenny-winsize (open apps at their last size) on or off, now and at every login."""
+def set_winsize(size, pos=None):
+    """Turn kenny-winsize (open apps at their last size and/or place) on or off, now and at every login."""
+    if pos is None:
+        pos = winsize_enabled("remember-position")
     cp = configparser.ConfigParser(interpolation=None)
     cp.optionxform = str
     cp.read(WINDOWS_CONF, encoding="utf-8")
     if not cp.has_section("Windows"):
         cp.add_section("Windows")
-    cp.set("Windows", "remember-size", "true" if on else "false")
+    cp.set("Windows", "remember-size", "true" if size else "false")
+    cp.set("Windows", "remember-position", "true" if pos else "false")
     os.makedirs(os.path.dirname(WINDOWS_CONF), exist_ok=True)
     with open(WINDOWS_CONF, "w", encoding="utf-8") as fh:
         cp.write(fh)
     subprocess.run(["pkill", "-x", "kenny-winsize"], capture_output=True)
-    if on and shutil.which("kenny-winsize"):
+    if (size or pos) and shutil.which("kenny-winsize"):
         subprocess.Popen(["kenny-winsize"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
 
@@ -2252,7 +2255,7 @@ class App(Gtk.Window):
         v["wall-bg"] = self.w_wall_bg.get_rgba().to_string()
         v["glow"] = self.w_glow.get_active()
         if getattr(self, "w_winsize", None) is not None:
-            v["winsize"] = self.w_winsize.get_active()
+            v["winsize"] = (self.w_winsize.get_active(), self.w_winpos.get_active())
         v["glow-strength"] = round(self.w_glow_strength.get_value(), 2)
         if self.ob.present:
             v["desktops"] = int(self.w_desktops.get_value())
@@ -2648,12 +2651,15 @@ class App(Gtk.Window):
                                  GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
                 twin.connect("font-set", self.preview_windows)
             p.add(label, fb)
-        p.section("Window size")
+        p.section("Window size and place")
         self.w_winsize = Gtk.Switch(active=winsize_enabled(), halign=Gtk.Align.START)
         p.add("Remember window sizes", self.w_winsize,
               "Apps open at the size they had when you last closed them. Maximized and full-screen "
               "windows keep their earlier size; dialogs are left alone.")
-        forget = Gtk.Button(label="Forget saved sizes", halign=Gtk.Align.START)
+        self.w_winpos = Gtk.Switch(active=winsize_enabled("remember-position"), halign=Gtk.Align.START)
+        p.add("Remember window positions", self.w_winpos,
+              "Apps open where they were when you last closed them (if that spot is still on the screen).")
+        forget = Gtk.Button(label="Forget saved sizes and positions", halign=Gtk.Align.START)
 
         def _forget(*_):
             try:
@@ -2662,9 +2668,9 @@ class App(Gtk.Window):
                 pass
             except OSError as e:
                 self.status.set_text(f"Couldn't forget the sizes: {e}"); return
-            if winsize_enabled():
-                set_winsize(True)                 # restart it so it doesn't write its old sizes back
-            self.status.set_text("Saved window sizes forgotten; apps open at their own size again.")
+            if winsize_enabled() or winsize_enabled("remember-position"):
+                set_winsize(winsize_enabled())    # restart it so it doesn't write its old sizes back
+            self.status.set_text("Saved window sizes and positions forgotten; apps open their own way again.")
         forget.connect("clicked", _forget)
         p.add("", forget)
         self.w_obtheme.connect("changed", self.preview_windows)
@@ -3836,8 +3842,8 @@ class App(Gtk.Window):
             done.append("cursor")
         if "winsize" in ch:
             try:
-                set_winsize(now["winsize"])
-                done.append("window sizes")
+                set_winsize(*now["winsize"])
+                done.append("window sizes and positions")
             except OSError as e:
                 errors.append(f"couldn't change Remember window sizes ({e})")
         if "aa" in ch:
