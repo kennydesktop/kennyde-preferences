@@ -15,7 +15,8 @@ your own files in `~/.config` are only written when you change something.
 
 **Looks:** the Appearance page starts with the installed looks. Picking one fills in the theme,
 icons, cursor, window theme, glow, dock style, wallpaper and fonts on every page at once; press
-Apply to use it, or fine-tune first. **Save current as Look…** keeps the desktop exactly as it is
+Apply to use it, or fine-tune first. **Windows > Remember window sizes** opens apps at the size they had when last closed (kenny-winsize, from KennyDE).
+**Save current as Look…** keeps the desktop exactly as it is
 now (themes, fonts, glow, a copy of the wallpaper, and the dock's style with its images and
 separators) as your own look in `~/.local/share/kennyde/looks`, with a preview. How to make a look
 by hand: [LOOKS.md](LOOKS.md).
