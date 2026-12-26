@@ -1951,6 +1951,33 @@ class CompositorPreview(Gtk.DrawingArea):
 # UI
 # --------------------------------------------------------------------------
 
+class ScaleChooser(Gtk.ComboBoxText):
+    """Text size as a list of steps, so a typed value can never be lost (a spin box kept 100%)."""
+    STEPS = [75, 90, 100, 110, 125, 140, 150, 175, 200, 225, 250, 300]
+
+    def __init__(self, value):
+        super().__init__()
+        self._vals = []
+        for v in self.STEPS:
+            self._add(v)
+        self.set_value(value)
+
+    def _add(self, v):
+        self._vals.append(v)
+        tag = "  (normal)" if v == 100 else ""
+        self.append_text(f"{v}%   \u2014 {round(96 * v / 100)} DPI{tag}")
+
+    def set_value(self, v):
+        v = int(v)
+        if v not in self._vals:                  # a size set some other way stays selectable
+            self._add(v)
+        self.set_active(self._vals.index(v))
+
+    def get_value(self):
+        i = self.get_active()
+        return self._vals[i] if i >= 0 else 100
+
+
 def combo(items, active):
     c = Gtk.ComboBoxText()
     for it in items:
@@ -2697,9 +2724,7 @@ class App(Gtk.Window):
             lab.set_selectable(True)
         p.add("Sample", self.sample_ui)
         p.add("", self.sample_mono)
-        self.w_scale = Gtk.SpinButton.new_with_range(75, 300, 5)
-        self.w_scale.set_value(round(self.xs.dpi() * 100 / 96 / 5) * 5)
-        self.w_scale.connect("output", lambda sb: sb.set_text(f"{int(sb.get_value())}%") or True)
+        self.w_scale = ScaleChooser(round(self.xs.dpi() * 100 / 96))
         p.add("Text size", self.w_scale, "Makes text bigger or smaller in every app: 100% is 96 DPI. "
               "Try 125% or 150% on a high-resolution screen.")
         self.w_font.connect("font-set", self.preview_fonts)
