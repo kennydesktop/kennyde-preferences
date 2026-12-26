@@ -6,7 +6,7 @@ Writes each setting where it actually takes effect (only what you change):
     (KennyDE's xsettingsd, reloaded live; xfconf instead where xfsettingsd runs)
     and ~/.config/gtk-3.0/settings.ini (+ ~/.gtkrc-2.0)
   * Cursor, for everything outside GTK too -> ~/.icons/default/index.theme, ~/.Xresources
-    (merged live with xrdb), XCURSOR_THEME/XCURSOR_SIZE in ~/.xprofile, then `openbox --restart`
+    (merged live with xrdb), no XCURSOR_* (they freeze the cursor at login), then `openbox --restart`
   * Applications Menu (Cairo-Dock GMenu) font and icon size -> GMenu.conf
   * Openbox window theme, fonts, desktops, keyboard shortcuts -> ~/.config/openbox/rc.xml
     (backed up to rc.xml.bak before each save), then `openbox --reconfigure`
@@ -600,19 +600,29 @@ def _running_env(name, var):
 
 
 def apply_x_cursor(theme, size):
-    """Point every cursor setting outside GTK at the same theme and size:
-    ~/.icons/default (X default), ~/.Xresources (and the live resource database),
-    ~/.xprofile (XCURSOR_* for the next login), then restart Openbox so it reloads
-    its cursors. Returns True if a re-login is still needed for Openbox, because it
-    was started with a different XCURSOR_THEME/XCURSOR_SIZE in its environment."""
+    """Point every cursor setting outside GTK at the same theme and size, in places that
+    change live: ~/.icons/default (X default) and ~/.Xresources (Xcursor.theme/size,
+    merged into the running X server).
+
+    XCURSOR_THEME/XCURSOR_SIZE are deliberately NOT set anywhere: libXcursor reads them
+    before the X resources, and every program inherits them frozen from login, so a new
+    cursor never reached non-GTK apps until you logged out. Old exports are removed from
+    ~/.xprofile and the systemd user environment, and dropped from our own environment so
+    the dock we restart (and the apps it launches) read the live X resources.
+    Returns True if Openbox still holds an old XCURSOR_* from this login (title bars and the
+    desktop then follow after one more log-in; never again after that)."""
     _edit_lines(XRESOURCES, lambda ln: re.match(r"\s*Xcursor\.(theme|size)\s*:", ln),
                 [f"Xcursor.theme: {theme}", f"Xcursor.size: {size}"])
     if shutil.which("xrdb"):
         subprocess.run(["xrdb", "-merge"], input=f"Xcursor.theme: {theme}\nXcursor.size: {size}\n",
                        text=True, capture_output=True)
-    _edit_lines(XPROFILE, lambda ln: re.match(r"\s*(export\s+)?XCURSOR_(THEME|SIZE)=", ln),
-                [f"export XCURSOR_THEME={theme}", f"export XCURSOR_SIZE={size}"])
-    os.environ["XCURSOR_THEME"], os.environ["XCURSOR_SIZE"] = theme, str(size)
+    if os.path.isfile(XPROFILE):
+        _edit_lines(XPROFILE, lambda ln: re.match(r"\s*(export\s+)?XCURSOR_(THEME|SIZE)=", ln), [])
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", "unset-environment", "XCURSOR_THEME", "XCURSOR_SIZE"],
+                       capture_output=True)
+    os.environ.pop("XCURSOR_THEME", None)
+    os.environ.pop("XCURSOR_SIZE", None)
     relogin = False
     if proc_running("openbox"):
         env_theme = _running_env("openbox", "XCURSOR_THEME")
@@ -3665,16 +3675,19 @@ class App(Gtk.Window):
                 self.pending_dock_style = (lk.dock_style, now.get("font"))
                 dock_restart = True
                 done.append("dock style")
+        menu_changed = dock_restart
+        if ({"cursor", "csize"} & ch) and now["cursor"] and proc_running("cairo-dock"):
+            dock_restart = True      # so apps started from the dock get the new cursor too
         if dock_restart:
             # stop the dock first so it can't write its old values back on exit
             subprocess.run(["pkill", "-x", "cairo-dock"])
             GLib.timeout_add(1000, self._restart_dock)
-            if "dock style" not in done:
+            if menu_changed and "dock style" not in done:
                 done.append("Applications Menu")
         self.initial = self.snapshot()
         msg = "Applied: " + ", ".join(done) + "." if done else "Nothing to apply."
         if cursor_relogin:
-            msg += " Log out and back in for the new cursor on title bars and the desktop."
+            msg += " Log out and back in once for the new cursor on title bars and the desktop (only needed this one time)."
         if errors:
             msg += " Not applied: " + "; ".join(errors) + "."
             print("kennyde-preferences:", msg, file=sys.stderr)
