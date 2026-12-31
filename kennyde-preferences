@@ -2082,6 +2082,80 @@ def read_fehbg():
     return img, mode, bg
 
 
+# ---- desktop icons (PCManFM draws the desktop instead of feh) ----
+PCMAN_DIR = os.path.join(CONFIG, "pcmanfm", "default")
+PCMAN_AUTOSTART = os.path.join(CONFIG, "autostart", "kennyde-desktop-icons.desktop")
+PCMAN_MODES = {"fill": "crop", "max": "fit", "center": "center", "scale": "stretch", "tile": "tile"}
+PCMAN_SHOW = [("show_documents", "Home folder"), ("show_trash", "Trash"), ("show_mounts", "Drives")]
+
+
+def desktop_icons_on():
+    try:
+        text = open(PCMAN_AUTOSTART, encoding="utf-8").read()
+    except OSError:
+        return False
+    return "Hidden=true" not in text
+
+
+def desktop_icons_shown():
+    """Which of Home / Trash / Drives the desktop shows (PCManFM's own settings)."""
+    cfg = configparser.ConfigParser(interpolation=None, strict=False)
+    cfg.optionxform = str
+    cfg.read(os.path.join(PCMAN_DIR, "desktop-items-0.conf"))
+    sec = cfg["*"] if cfg.has_section("*") else {}
+    return {k: sec.get(k, "1" if k == "show_trash" else "0") == "1" for k, _ in PCMAN_SHOW}
+
+
+def set_desktop_icons(on, img, mode, bg, font, shown):
+    """Turn PCManFM's desktop on or off. On: it draws the same wallpaper feh would, plus icons;
+    right and middle clicks on empty desktop still go to Openbox. Returns an error or None."""
+    if on and not shutil.which("pcmanfm"):
+        return "PCManFM isn't installed (sudo pacman -S pcmanfm-gtk3)"
+    os.makedirs(os.path.dirname(PCMAN_AUTOSTART), exist_ok=True)
+    if not on:
+        try:
+            os.remove(PCMAN_AUTOSTART)
+        except FileNotFoundError:
+            pass
+        if proc_running("pcmanfm"):
+            subprocess.run(["pcmanfm", "--desktop-off"], capture_output=True, timeout=10)
+        if os.path.isfile(FEHBG):              # feh's wallpaper back on the bare desktop
+            subprocess.Popen(["sh", FEHBG], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return None
+    os.makedirs(PCMAN_DIR, exist_ok=True)
+    for n in (0, 1, 2):                         # one file per monitor
+        path = os.path.join(PCMAN_DIR, f"desktop-items-{n}.conf")
+        cfg = configparser.ConfigParser(interpolation=None, strict=False)
+        cfg.optionxform = str
+        cfg.read(path)
+        if not cfg.has_section("*"):
+            cfg.add_section("*")
+        s = cfg["*"]
+        s["wallpaper_mode"] = PCMAN_MODES.get(mode, "crop") if img else "color"
+        if img:
+            s["wallpaper"] = img
+        s["desktop_bg"] = bg or "#000000"
+        s.setdefault("desktop_fg", "#ffffff")
+        s.setdefault("desktop_shadow", "#000000")
+        if font:
+            s["desktop_font"] = font
+        s["show_wm_menu"] = "1"                 # empty-desktop clicks open Openbox's menus
+        for k, v in shown.items():
+            s[k] = "1" if v else "0"
+        with open(path, "w", encoding="utf-8") as f:
+            cfg.write(f, space_around_delimiters=False)
+    with open(PCMAN_AUTOSTART, "w", encoding="utf-8") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=Desktop icons\n"
+                "Comment=PCManFM draws the desktop with your icons (set in KennyDE Preferences)\n"
+                "Exec=pcmanfm --desktop\nTryExec=pcmanfm\nX-GNOME-Autostart-Phase=Desktop\n")
+    # a running desktop rereads its settings when told; otherwise start it
+    if proc_running("pcmanfm"):
+        subprocess.run(["pcmanfm", "--desktop-off"], capture_output=True, timeout=10)
+    subprocess.Popen(["setsid", "pcmanfm", "--desktop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    return None
+
+
 def set_wallpaper(img, mode, bg):
     """Set it with feh, which also writes ~/.fehbg (run at login). Returns an error or None."""
     if not shutil.which("feh"):
@@ -2308,6 +2382,8 @@ class App(Gtk.Window):
         v["wall"] = self.wall_path
         v["wall-mode"] = WALL_MODES[max(0, self.w_wall_mode.get_active())][0]
         v["wall-bg"] = self.w_wall_bg.get_rgba().to_string()
+        v["desk-icons"] = self.w_desk_icons.get_active()
+        v["desk-show"] = tuple((k, cb.get_active()) for k, cb in self.w_desk_show.items())
         v["glow"] = self.w_glow.get_active()
         if getattr(self, "w_winsize", None) is not None:
             v["winsize"] = (self.w_winsize.get_active(), self.w_winpos.get_active())
@@ -2959,6 +3035,31 @@ class App(Gtk.Window):
         self.w_wall_bg = Gtk.ColorButton(rgba=rgba, halign=Gtk.Align.START)
         self.w_wall_bg.connect("color-set", self.preview_wallpaper)
         p.add("Background colour", self.w_wall_bg, "Shows around the image when it doesn't cover the screen.")
+
+        p.section("Desktop icons")
+        self.w_desk_icons = Gtk.Switch(active=desktop_icons_on(), halign=Gtk.Align.START)
+        p.add("Show icons", self.w_desk_icons,
+              "Shows the files in your Desktop folder on the desktop (PCManFM draws it, with the same "
+              "wallpaper). Off: just the wallpaper. Right-click on empty desktop still opens your menu.")
+        shown = desktop_icons_shown()
+        box = Gtk.Box(spacing=14)
+        self.w_desk_show = {}
+        for key, label in PCMAN_SHOW:
+            cb = Gtk.CheckButton(label=label, active=shown.get(key, False))
+            self.w_desk_show[key] = cb
+            box.pack_start(cb, False, False, 0)
+        p.add("Also show", box)
+        more = Gtk.Button(label="More icon settings\u2026", halign=Gtk.Align.START)
+        more.set_tooltip_text("PCManFM's own desktop settings: icon size, text colour, sorting")
+        more.connect("clicked", lambda *_: subprocess.Popen(["pcmanfm", "--desktop-pref"]) if desktop_icons_on() else None)
+        p.add("", more)
+
+        def sync(*_):
+            on = self.w_desk_icons.get_active()
+            box.set_sensitive(on)
+            more.set_sensitive(on and desktop_icons_on())
+        self.w_desk_icons.connect("notify::active", sync)
+        sync()
 
         p.section("Pictures")
         folders = [d for d in WALL_DIRS if os.path.isdir(d)]
@@ -4132,6 +4233,15 @@ class App(Gtk.Window):
             if err:
                 errors.append(f"couldn't set the wallpaper: {err}")
             done.append("wallpaper")
+
+        # ---- desktop icons (PCManFM draws the desktop, with the same wallpaper) ----
+        if {"desk-icons", "desk-show"} & ch or (now["desk-icons"] and {"wall", "wall-mode", "wall-bg", "font"} & ch):
+            err = set_desktop_icons(now["desk-icons"], now["wall"], now["wall-mode"], self._wall_bg_hex(),
+                                    now.get("font"), dict(now["desk-show"]))
+            if err:
+                errors.append(f"couldn't change the desktop icons: {err}")
+            else:
+                done.append("desktop icons " + ("on" if now["desk-icons"] else "off"))
 
         self.pending_dock_style = None
         if "dock" in ch and now["dock"] and now["dock"] != "Keep current":
