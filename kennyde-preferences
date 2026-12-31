@@ -2086,7 +2086,7 @@ def read_fehbg():
 PCMAN_DIR = os.path.join(CONFIG, "pcmanfm", "default")
 PCMAN_AUTOSTART = os.path.join(CONFIG, "autostart", "kennyde-desktop-icons.desktop")
 PCMAN_MODES = {"fill": "crop", "max": "fit", "center": "center", "scale": "stretch", "tile": "tile"}
-PCMAN_SHOW = [("show_documents", "Home folder"), ("show_trash", "Trash"), ("show_mounts", "Drives")]
+PCMAN_SHOW = [("show_documents", "Documents folder"), ("show_trash", "Trash"), ("show_mounts", "Drives")]
 
 
 def desktop_icons_on():
@@ -2137,8 +2137,11 @@ def set_desktop_icons(on, img, mode, bg, font, shown):
         s["desktop_bg"] = bg or "#000000"
         s.setdefault("desktop_fg", "#ffffff")
         s.setdefault("desktop_shadow", "#000000")
-        if font:
-            s["desktop_font"] = font
+        if font and "desktop_font" not in s:
+            # labels sit in a cell about as wide as the icon, so they get a slightly smaller
+            # size than the interface font; a font picked in "More icon settings" is kept
+            fam, _, size = font.rpartition(" ")
+            s["desktop_font"] = f"{fam} {max(8, int(float(size)) - 2)}" if fam and size.replace(".", "").isdigit() else font
         s["show_wm_menu"] = "1"                 # empty-desktop clicks open Openbox's menus
         for k, v in shown.items():
             s[k] = "1" if v else "0"
@@ -4235,7 +4238,7 @@ class App(Gtk.Window):
             done.append("wallpaper")
 
         # ---- desktop icons (PCManFM draws the desktop, with the same wallpaper) ----
-        if {"desk-icons", "desk-show"} & ch or (now["desk-icons"] and {"wall", "wall-mode", "wall-bg", "font"} & ch):
+        if {"desk-icons", "desk-show"} & ch or (now["desk-icons"] and {"wall", "wall-mode", "wall-bg"} & ch):
             err = set_desktop_icons(now["desk-icons"], now["wall"], now["wall-mode"], self._wall_bg_hex(),
                                     now.get("font"), dict(now["desk-show"]))
             if err:
