@@ -2651,6 +2651,11 @@ class App(Gtk.Window):
         child.show_all()
         return child
 
+    def _display_family(self, v):
+        """The family used for window titles (and menus), saved with a look as DisplayFont."""
+        f = v.get("ob:ActiveWindow") or v.get("menu_font")
+        return Pango.FontDescription.from_string(f).get_family() if f else None
+
     def matches_a_look(self):
         """True if what's applied now is one of the looks (themes, fonts, wallpaper and glow)."""
         v = self.initial
@@ -2816,7 +2821,8 @@ class App(Gtk.Window):
                              ("CursorTheme", v.get("cursor")), ("CursorSize", v.get("csize")),
                              ("OpenboxTheme", v.get("obtheme")),
                              ("Glow", "true" if v.get("glow") else "false"),
-                             ("Wallpaper", wall), ("Font", v.get("font")), ("MonospaceFont", v.get("mono"))):
+                             ("Wallpaper", wall), ("Font", v.get("font")), ("MonospaceFont", v.get("mono")),
+                             ("DisplayFont", self._display_family(v))):
                 if val not in (None, ""):
                     lines.append(f"{key}={val}")
             if os.path.isdir(final):
@@ -2859,10 +2865,13 @@ class App(Gtk.Window):
         if g("CursorSize").isdigit(): self.w_csize.set_value(int(g("CursorSize")))
         if g("Font"):
             self.w_font.set_font(g("Font"))
+        # window titles and the two menus use the look's display font; a look without one
+        # (older looks) leaves them as they are, so a title font like Kenny Sans survives a look switch
+        if g("DisplayFont"):
             if self.w_menu_font:
-                self.w_menu_font.set_font(with_family(self.w_menu_font.get_font(), g("Font")))
+                self.w_menu_font.set_font(with_family(self.w_menu_font.get_font(), g("DisplayFont")))
             for fb in getattr(self, "w_obfonts", {}).values():
-                fb.set_font(with_family(fb.get_font(), g("Font")))
+                fb.set_font(with_family(fb.get_font(), g("DisplayFont")))
         if g("MonospaceFont"): self.w_mono.set_font(g("MonospaceFont"))
         if g("OpenboxTheme") and self.w_obtheme is not None: set_combo(self.w_obtheme, g("OpenboxTheme"))
         if g("Glow"): self.w_glow.set_active(g("Glow").lower() in ("1", "true", "yes", "on"))
