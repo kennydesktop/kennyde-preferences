@@ -1410,6 +1410,129 @@ class Look:
         return d if os.path.isfile(os.path.join(d, "style.conf")) else None
 
 
+def _theme_file(name, *rel):
+    for d in THEME_DIRS:
+        f = os.path.join(d, name, *rel)
+        if os.path.isfile(f):
+            return f
+    return None
+
+
+def _hex_rgb(s, fallback):
+    m = re.search(r"#([0-9a-fA-F]{6})", s or "")
+    if not m:
+        return fallback
+    h = m.group(1)
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def _ob_colours(theme):
+    """(title bar, title text, border) colours of an Openbox theme."""
+    f = _theme_file(theme, "openbox-3", "themerc") if theme else None
+    vals = {}
+    if f:
+        for line in open(f, encoding="utf-8", errors="replace"):
+            if ":" in line and not line.lstrip().startswith("#"):
+                k, v = line.split(":", 1)
+                vals[k.strip()] = v.strip()
+    g = lambda *keys, fb: next((_hex_rgb(vals[k], None) for k in keys if k in vals and _hex_rgb(vals[k], None)), fb)  # noqa: E731
+    return (g("window.active.title.bg.color", "window.active.label.bg.color", fb=(0.13, 0.15, 0.2)),
+            g("window.active.label.text.color", fb=(0.9, 0.92, 0.96)),
+            g("window.active.border.color", "border.color", fb=(0.24, 0.51, 0.9)))
+
+
+def _gtk_bg(theme):
+    """A GTK theme's window background and text colours, for the preview's window body."""
+    f = _theme_file(theme, "gtk-3.0", "gtk.css") if theme else None
+    css = open(f, encoding="utf-8", errors="replace").read() if f else ""
+    bg = re.search(r"@define-color\s+theme_bg_color\s+([^;]+);", css)
+    fg = re.search(r"@define-color\s+theme_fg_color\s+([^;]+);", css)
+    return (_hex_rgb(bg.group(1), (0.16, 0.17, 0.2)) if bg else (0.16, 0.17, 0.2),
+            _hex_rgb(fg.group(1), (0.88, 0.9, 0.94)) if fg else (0.88, 0.9, 0.94))
+
+
+PREVIEW_ICONS = ["firefox", "thunderbird", "utilities-terminal", "system-file-manager", "steam", "start-here"]
+
+
+def render_look_preview(lk, w=240, h=150):
+    """A small mock-up of a look: its wallpaper, a window in its window and app themes with the title
+    in its font, and a dock of icons from its icon theme. Used when a look has no preview.png."""
+    import cairo
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(0.05, 0.06, 0.09)
+    cr.paint()
+    wall = lk.get("Wallpaper")
+    if wall and os.path.isfile(wall):
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file(wall)
+            s = max(w / pb.get_width(), h / pb.get_height())          # fill, crop the edges
+            pb = pb.scale_simple(max(1, int(pb.get_width() * s)), max(1, int(pb.get_height() * s)),
+                                 GdkPixbuf.InterpType.BILINEAR)
+            Gdk.cairo_set_source_pixbuf(cr, pb, (w - pb.get_width()) / 2, (h - pb.get_height()) / 2)
+            cr.paint()
+        except GLib.Error:
+            pass
+    title_bg, title_fg, border = _ob_colours(lk.get("OpenboxTheme"))
+    body_bg, body_fg = _gtk_bg(lk.get("GtkTheme"))
+    # the window
+    x, y, ww, wh, tb = w * 0.05, h * 0.10, w * 0.36, h * 0.46, 13     # to the left, so the wallpaper's centre shows
+    if lk.get("Glow", "true").lower() != "false":
+        for i in range(6, 0, -1):                                    # soft glow, like picom's
+            cr.set_source_rgba(*border, 0.05)
+            cr.rectangle(x - i, y - i, ww + 2 * i, wh + 2 * i)
+            cr.fill()
+    cr.set_source_rgb(*body_bg)
+    cr.rectangle(x, y, ww, wh)
+    cr.fill()
+    cr.set_source_rgb(*title_bg)
+    cr.rectangle(x, y, ww, tb)
+    cr.fill()
+    cr.set_source_rgb(*border)
+    cr.set_line_width(1)
+    cr.rectangle(x + 0.5, y + 0.5, ww - 1, wh - 1)
+    cr.stroke()
+    layout = PangoCairo.create_layout(cr)
+    fam = (lk.get("Font") or "Sans 10").rsplit(" ", 1)[0]
+    ob_font = lk.get("OpenboxFont") or fam
+    layout.set_font_description(Pango.FontDescription(f"{ob_font} Bold 6.5"))
+    layout.set_text(lk.name, -1)
+    cr.set_source_rgb(*title_fg)
+    cr.move_to(x + 5, y + 2)
+    PangoCairo.show_layout(cr, layout)
+    layout.set_font_description(Pango.FontDescription(f"{fam} 5.5"))
+    layout.set_text("The quick brown fox\njumps over the lazy dog.", -1)
+    cr.set_source_rgb(*body_fg)
+    cr.move_to(x + 6, y + tb + 5)
+    PangoCairo.show_layout(cr, layout)
+    # the dock
+    it = Gtk.IconTheme()
+    it.set_custom_theme(lk.get("IconTheme") or None)
+    size = 22
+    icons = []
+    for name in PREVIEW_ICONS:
+        try:
+            pix = it.load_icon(name, size, Gtk.IconLookupFlags.FORCE_SIZE)
+            if pix:
+                icons.append(pix)
+        except GLib.Error:
+            pass
+    if icons:
+        gap = 5
+        dw = len(icons) * (size + gap) + gap
+        dx, dy = (w - dw) / 2, h - size - 9
+        cr.set_source_rgba(0, 0, 0, 0.35)
+        cr.rectangle(dx, dy - 3, dw, size + 7)
+        cr.fill()
+        cr.set_source_rgba(*border, 0.9)
+        cr.rectangle(dx, dy + size + 3, dw, 1)
+        cr.fill()
+        for i, pix in enumerate(icons):
+            Gdk.cairo_set_source_pixbuf(cr, pix, dx + gap + i * (size + gap), dy)
+            cr.paint()
+    return Gdk.pixbuf_get_from_surface(surf, 0, 0, w, h)
+
+
 def load_looks():
     """id -> Look; your own looks (~/.local/share/kennyde/looks) win over system ones."""
     found = {}
@@ -2498,11 +2621,14 @@ class App(Gtk.Window):
     def _add_look_card(self, lk, in_use=False):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
         img = Gtk.Image()
-        if lk.preview:
-            try:
-                img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(lk.preview, 200, 125, True))
-            except GLib.Error:
-                pass
+        shot = lk.preview if lk.preview and lk.preview != lk.get("Wallpaper") else None
+        try:
+            if shot:                     # a saved look's own screenshot
+                img.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(shot, 240, 150, True))
+            else:                        # otherwise a mock-up: wallpaper, window, fonts, dock icons
+                img.set_from_pixbuf(render_look_preview(lk))
+        except (GLib.Error, Exception) as e:  # noqa: BLE001 - a broken preview never breaks the page
+            print(f"look preview for {lk.id}: {e}", file=sys.stderr)
         card.pack_start(img, False, False, 0)
         name = Gtk.Label(xalign=0.5)
         name.set_markup(f"<b>{GLib.markup_escape_text(lk.name)}</b>"
