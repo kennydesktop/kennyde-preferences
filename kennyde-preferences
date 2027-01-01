@@ -1292,15 +1292,48 @@ def write_ob_menu(mode, items):
 
 KENNYDE_URL = "https://github.com/kennydesktop"
 KENNYDE_PACKAGES = ["kennyde", "kennyde-preferences", "kennyde-artwork", "kenny-glow-theme",
-                    "cairo-tray", "kennyde-rog", "touchpad-tray"]
+                    "cairo-tray", "kennyde-rog", "touchpad-tray", "gemstone-icon-themes"]
+
+
+VERSIONS_DIRS = ["/usr/share/kennyde/versions", "/usr/local/share/kennyde/versions"]
 
 
 def package_versions(names):
-    """{name: version} for the installed ones (pacman), else {}."""
-    if not shutil.which("pacman"):
-        return {}
-    r = subprocess.run(["pacman", "-Q"] + names, capture_output=True, text=True)
-    return dict(line.split(None, 1) for line in r.stdout.splitlines() if " " in line)
+    """{name: version} for the installed KennyDE parts. Every KennyDE package installs its version in
+    /usr/share/kennyde/versions/<name> (any distro); the package manager (pacman, Portage's qlist,
+    dpkg) fills in anything without one, and adds the build number where it knows it."""
+    vers = {}
+    for d in VERSIONS_DIRS:
+        for n in names:
+            f = os.path.join(d, n)
+            if n not in vers and os.path.isfile(f):
+                try:
+                    vers[n] = open(f, encoding="utf-8").read().strip()
+                except OSError:
+                    pass
+    pm = {}
+    try:
+        if shutil.which("pacman"):
+            r = subprocess.run(["pacman", "-Q"] + names, capture_output=True, text=True, timeout=10)
+            pm = dict(line.split(None, 1) for line in r.stdout.splitlines() if " " in line)
+        elif shutil.which("qlist"):
+            r = subprocess.run(["qlist", "-Iv"] + names, capture_output=True, text=True, timeout=10)
+            for line in r.stdout.split():
+                m = re.match(r"(?:[^/]+/)?(.+?)-(\d[^\s]*)$", line)
+                if m:
+                    pm[m.group(1)] = m.group(2)
+        elif shutil.which("dpkg-query"):
+            r = subprocess.run(["dpkg-query", "-W", "-f", "${Package} ${Version}\n"] + names,
+                               capture_output=True, text=True, timeout=10)
+            pm = dict(line.split(None, 1) for line in r.stdout.splitlines() if " " in line)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for n, v in pm.items():
+        if n in names:
+            base = vers.get(n)
+            # "0.2.0" from the file plus "0.2.0.r512.g1a2b3c4-1" from pacman -> keep the longer, more exact one
+            vers[n] = v if not base or v.startswith(base) else base
+    return {n: vers[n] for n in names if n in vers}
 
 
 def _pci_name(vendor, device):
